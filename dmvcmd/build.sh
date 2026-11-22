@@ -18,7 +18,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 # --- Version zentral. Muss zum Titel in dmvcmd.asm passen (DMVCMD vX.Y). ---
-VER=1.0
+VER=1.1
 VTAG=$(echo "$VER" | tr -d '.')              # "1.0" -> "10" (fuer 8.3-Namen)
 VFILE="DMVCMD.V$VTAG"                          # Versions-Textdatei, z.B. DMVCMD.V10
 OUT="${1:-$HERE/../images/dmvcmd_v$VTAG.img}"

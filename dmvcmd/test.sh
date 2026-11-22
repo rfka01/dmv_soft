@@ -19,11 +19,17 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-IMG="${1:-$HERE/../images/dmvcmd_v10.img}"
+IMG="${1:-$HERE/../images/dmvcmd_v11.img}"
 SECS="${2:-45}"
 SNAP="${3:-snap}"
 MAME_DIR="${MAME_DIR:-$HERE/../../work/mame}"
 BOOT_IMG="${BOOT_IMG:-$MAME_DIR/dmvtest.img}"
+
+# Pfade absolut machen, bevor wir ins MAME-Verzeichnis wechseln (sonst zeigt
+# ein relativer Bildpfad nach dem cd ins Leere).
+abspath() { case "$1" in /*) printf '%s' "$1";; *) printf '%s/%s' "$(pwd)" "$1";; esac; }
+IMG=$(abspath "$IMG")
+BOOT_IMG=$(abspath "$BOOT_IMG")
 
 [ -f "$IMG" ]      || { echo "Datendiskette fehlt: $IMG" >&2; exit 1; }
 [ -f "$BOOT_IMG" ] || { echo "DOS-Startdiskette fehlt: $BOOT_IMG (per BOOT_IMG= setzen)" >&2; exit 1; }

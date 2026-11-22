@@ -1,10 +1,22 @@
 ; ============================================================================
-; DMVCMD - ANSI dual-panel file manager for the NCR Decision Mate V
+; DMVCMD - ANSI-Dualpanel-Dateimanager fuer die NCR Decision Mate V
 ; (vormals DMVNC; umbenannt in dmv_soft)
-; Renders via DOS INT 21h + ANSI escapes. Color by default; mono toggle.
-; NC-style: directories UPPERCASE, files lowercase, system files marked.
-; Keys: arrows (ADM-3A diamond ^E/^X/^S/^D) + k/j, TAB, ENTER, BKSP,
-;       F10/q quit, F5 mono/color toggle.
+; Ausgabe ueber DOS INT 21h + ANSI-Escapes. Farbe als Vorgabe, Mono zuschaltbar.
+; NC-Stil: Verzeichnisse GROSS, Dateien klein, Systemdateien markiert.
+;
+; Zwei Bedienmodi (umschaltbar, Vorgabe gespeichert in DMVCMD.INI):
+;   Buchstabenmodus (DOS-2.1-tauglich): Buchstabenkuerzel + Pfeile
+;   Funktionstastenmodus (NC-nah):      F-Tasten + Pfeile + TAB
+;
+; Tasten liest DMVCMD ueber INT 21h AH=07h (Einzelzeichen ohne Echo). Die
+; DMV-Konsole liefert Sondertasten hardwareseitig als EINZELNE Codes
+; (kein 00h-Praefix wie beim PC), bestaetigt aus dmv_os (dmvcon.inc,
+; DMV-Hardware-Boot-und-Bildschirm.md Abschnitt 4):
+;   Pfeile:  82h links  83h runter  84h hoch  85h rechts   Pos1 81h
+;   F1..F20: E0h..F3h   Shift-F1.. C0h..   Ctrl-F1.. A0h..
+; Das gilt unter DOS 2.11 wie 3.3, weil es NCRs KBDTBL auf Firmware-Ebene
+; ist. DMVCMD laeuft damit auch an einem residenten DMVKEY (haengt in Fn 0Ah)
+; vorbei, ohne dessen Historie/Belegung zu beruehren.
 ; ============================================================================
     org 100h
 
@@ -55,6 +67,8 @@ start:
     call cls
     mov word [actpanel],0
     mov word [monoflag],0    ; 0 = color, 1 = mono
+    mov word [modeflag],0    ; 0 = Buchstaben, 1 = Funktionstasten
+    call ini_load            ; Vorgabe-Modus aus DMVCMD.INI holen (falls da)
     ; initialize both panels to the current default drive
     mov ah,19h
     int 21h                  ; AL = current drive (0=A)
@@ -73,50 +87,87 @@ start:
     call draw_all
 main_loop:
     call read_key
-    ; --- quit ---
+    ; ========================================================================
+    ;  DMV-Sondertasten (immer aktiv, kommen hardwareseitig als Einzelcodes):
+    ;  Pfeile und Pos1 steuern in BEIDEN Modi, damit die Navigation ueberall
+    ;  gleich ist. Return/TAB/ENTER ebenso.
+    ; ========================================================================
+    cmp al,84h               ; Pfeil hoch
+    je do_up
+    cmp al,83h               ; Pfeil runter
+    je do_down
+    cmp al,82h               ; Pfeil links  -> linke Seite
+    je go_left
+    cmp al,85h               ; Pfeil rechts -> rechte Seite
+    je go_right
+    cmp al,81h               ; Pos1 -> an den Anfang
+    je do_top
+    ; --- Tasten, die in beiden Modi gelten ---
+    cmp al,9                 ; TAB: Seite wechseln
+    je do_tab
+    cmp al,13                ; ENTER: Verzeichnis oeffnen
+    je do_enter
+    cmp al,'o'               ; Bedienmodus umschalten
+    je do_mode
+    cmp al,'O'
+    je do_mode
+    ; ADM-3A / WordStar-Diamant (immer aktiv, schadet in keinem Modus)
+    cmp al,05h               ; ^E hoch
+    je do_up
+    cmp al,18h               ; ^X runter
+    je do_down
+    cmp al,13h               ; ^S links
+    je go_left
+    cmp al,04h               ; ^D rechts
+    je go_right
+    ; ========================================================================
+    ;  Modusabhaengig: im Funktionstastenmodus die F-Tasten, sonst die
+    ;  Buchstabenkuerzel. Die jeweils anderen Tasten bleiben zusaetzlich
+    ;  erreichbar, damit auf einer reinen DOS-2.11-Konsole nichts fehlt.
+    ; ========================================================================
+    cmp word [modeflag],0
+    je ml_letters
+    ; --- Funktionstastenmodus: F-Tasten zuerst ---
+    cmp al,0E2h              ; F3 = Ansicht
+    je do_view
+    cmp al,0E4h              ; F5 = Kopieren
+    je do_copy
+    cmp al,0E6h              ; F7 = Verzeichnis anlegen
+    je do_mkdir
+    cmp al,0E7h              ; F8 = Loeschen
+    je do_delete
+    cmp al,0E9h              ; F10 = Ende
+    je do_quit
+    ; im F-Modus bleiben die Buchstaben trotzdem nutzbar:
+ml_letters:
     cmp al,'q'
     je do_quit
     cmp al,'Q'
     je do_quit
-    ; --- navigation single keys ---
-    cmp al,9
-    je do_tab
-    cmp al,13
-    je do_enter
     cmp al,'k'
     je do_up
     cmp al,'j'
     je do_down
-    ; ADM-3A / WordStar diamond arrows
-    cmp al,05h               ; ^E up
-    je do_up
-    cmp al,18h               ; ^X down
-    je do_down
-    cmp al,13h               ; ^S left  -> switch to left panel
+    cmp al,'h'               ; h = linke Seite
     je go_left
-    cmp al,04h               ; ^D right -> switch to right panel
+    cmp al,'l'               ; l = rechte Seite
     je go_right
-    cmp al,'h'               ; h = left panel
-    je go_left
-    cmp al,'l'               ; l = right panel
-    je go_right
-    cmp al,'t'               ; t = jump to top
+    cmp al,'t'               ; an den Anfang
     je do_top
     cmp al,'T'
     je do_top
-    cmp al,'m'               ; toggle mono/color
+    cmp al,'m'               ; Farbe/Mono
     je do_toggle
     cmp al,'M'
     je do_toggle
-    cmp al,'d'               ; cycle active panel's drive
+    cmp al,'d'               ; Laufwerk der aktiven Seite
     je do_drive
     cmp al,'D'
     je do_drive
-    cmp al,'c'               ; copy selected file to other panel's dir
+    cmp al,'c'               ; ausgewaehlte Datei kopieren
     je do_copy
     cmp al,'C'
     je do_copy
-    ; --- extended (00 + fnum) function keys ---
     jmp main_loop
 
 go_left:
@@ -134,6 +185,52 @@ do_toggle:
     mov [monoflag],ax
     call setcolor
     call draw_all
+    jmp main_loop
+
+; ============================================================================
+;  do_mode - Bedienmodus umschalten (Buchstaben <-> Funktionstasten).
+;  Neue Vorgabe in DMVCMD.INI sichern und kurz in der Statuszeile melden.
+; ============================================================================
+do_mode:
+    mov ax,[modeflag]
+    xor ax,1
+    mov [modeflag],ax
+    call ini_save            ; letzten Modus merken
+    call draw_all            ; Statuszeile zeigt jetzt den neuen Modus
+    ; kurze Rueckmeldung in der Meldungszeile
+    mov word [outrow],23
+    mov word [outcol],2
+    call gotoxy
+    mov dx,[esc_dir]
+    call puts
+    mov dx,mode_a_msg
+    cmp word [modeflag],0
+    je dmo_show
+    mov dx,mode_f_msg
+dmo_show:
+    call puts
+    mov dx,[esc_reset]
+    call puts
+    jmp main_loop
+
+; ============================================================================
+;  F-Tasten-Geruest: Ansicht / Verzeichnis anlegen / Loeschen.
+;  Noch nicht ausgefuehrt - zeigt vorerst nur einen Platzhalter, damit die
+;  NC-Tastenleiste vollstaendig ist. Die Logik folgt in eigenen Schritten.
+; ============================================================================
+do_view:
+do_mkdir:
+do_delete:
+    call draw_all
+    mov word [outrow],23
+    mov word [outcol],2
+    call gotoxy
+    mov dx,[esc_sys]
+    call puts
+    mov dx,msg_todo
+    call puts
+    mov dx,[esc_reset]
+    call puts
     jmp main_loop
 
 ; open the NC-style drive submenu for the active panel
@@ -1574,7 +1671,12 @@ draw_status:
     call gotoxy
     mov dx,[esc_titlecol]
     call puts
-    mov dx,statustxt
+    ; Statuszeile je nach Bedienmodus
+    mov dx,status_a
+    cmp word [modeflag],0
+    je ds_show
+    mov dx,status_f
+ds_show:
     call puts
     mov dx,[esc_reset]
     call puts
@@ -1741,6 +1843,111 @@ restore_int24:
     int 21h
     pop ds
     pop dx
+    pop ax
+    ret
+
+; ============================================================================
+;  DMVCMD.INI  -  merkt sich den zuletzt gewaehlten Bedienmodus.
+;  Die Datei liegt im Wurzelverzeichnis des Startlaufwerks (von dem DC.BAT
+;  lief), damit der Panelwechsel sie nicht "verschiebt". Inhalt: ein Byte,
+;  '0' = Buchstabenmodus, '1' = Funktionstastenmodus. Fehlt die Datei oder
+;  ist sie unleserlich, bleibt die eingebaute Vorgabe (Buchstaben) stehen.
+;  INT 24h ist beim Aufruf schon installiert; ein nicht-bereites Laufwerk
+;  fuehrt also nur zu einem stillen Fehlschlag, nicht zum Absturz.
+; ============================================================================
+; ini_path: baut "X:\DMVCMD.INI" (X = Startlaufwerk) nach inipath auf.
+ini_path:
+    push ax
+    push di
+    mov al,[savedrv]         ; von probe_drives gemerktes Startlaufwerk
+    add al,'A'
+    mov di,inipath
+    mov [di],al
+    mov byte [di+1],':'
+    mov byte [di+2],92       ; Backslash
+    pop di
+    pop ax
+    ret
+
+; ini_load: Modusbyte aus der Datei lesen. Setzt modeflag nur bei '1'.
+ini_load:
+    push ax
+    push bx
+    push cx
+    push dx
+    push si
+    push di
+    call ini_path
+    mov word [int24hit],0
+    mov ax,3D00h             ; oeffnen, nur lesen
+    mov dx,inipath
+    int 21h
+    jc il_done               ; nicht da -> Vorgabe behalten
+    mov bx,ax                ; Griff
+    mov ah,3Fh
+    mov cx,1
+    mov dx,inibuf
+    int 21h
+    ; Lesefehler und Anzahl SOFORT sichern - das Schliessen (3Eh) wirft AX und
+    ; CF um, deshalb merken wir sie vorher in SI (Fehler) bzw. DI (Anzahl).
+    mov si,0
+    jnc il_rdok
+    mov si,1                 ; SI=1: Lesefehler
+il_rdok:
+    mov di,ax                ; DI = gelesene Bytes
+    mov ah,3Eh               ; schliessen (zerstoert AX)
+    int 21h
+    or si,si
+    jnz il_done              ; Lesefehler -> Vorgabe behalten
+    cmp di,1                 ; genau 1 Byte gelesen?
+    jne il_done
+    mov al,[inibuf]
+    cmp al,'1'
+    jne il_zero
+    mov word [modeflag],1
+    jmp il_done
+il_zero:
+    mov word [modeflag],0
+il_done:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    ret
+
+; ini_save: Modusbyte in die Datei schreiben (anlegen/ueberschreiben).
+ini_save:
+    push ax
+    push bx
+    push cx
+    push dx
+    call ini_path
+    ; Byte aus modeflag ableiten
+    mov al,'0'
+    cmp word [modeflag],0
+    je is_have
+    mov al,'1'
+is_have:
+    mov [inibuf],al
+    mov word [int24hit],0
+    mov ah,3Ch               ; anlegen/kuerzen, normale Attribute
+    mov cx,0
+    mov dx,inipath
+    int 21h
+    jc is_done               ; schreibgeschuetzt / nicht bereit -> still aufgeben
+    mov bx,ax                ; Griff
+    mov ah,40h
+    mov cx,1
+    mov dx,inibuf
+    int 21h
+    mov ah,3Eh               ; schliessen
+    int 21h
+is_done:
+    pop dx
+    pop cx
+    pop bx
     pop ax
     ret
 
@@ -2183,22 +2390,31 @@ mono_dir:   db 27,'[1m$'          ; bold/full intensity
 mono_file:  db 27,'[0m$'          ; normal (half on mono screen)
 mono_sys:   db 27,'[7m$'          ; reverse (was blink, too distracting)
 
-titletxt:  db ' DMVCMD v1.0  dual-panel file manager','$'
-statustxt: db ' jk/arrows  TAB swap  ENTER dir  c copy  d drive  m mono  t top  q quit','$'
+titletxt:  db ' DMVCMD v1.1  Dualpanel-Dateimanager','$'
+; Statuszeile Buchstabenmodus
+status_a:  db ' jk/Pfeile  TAB Seite  ENTER Verz  c Kopie  d LW  o Modus  q Ende','$'
+; Statuszeile Funktionstastenmodus (NC-nah)
+status_f:  db ' F3 Ansicht  F5 Kopie  F7 MkDir  F8 Loesch  TAB Seite  F10 Ende  o Modus','$'
 allfiles:  db '*.*',0
 dotdot:    db '..',0
 rootstr:   db 92,0
-ftfiles:   db ' files ','$'
-notrdytxt: db '(drive not ready)$'
+ftfiles:   db ' Dateien ','$'
+notrdytxt: db '(Laufwerk nicht bereit)$'
 
-; --- drive menu strings ---
-dmtop:     db '+-- Select drive ---+$'
-dmbot:     db '+ jk ENTER  ESC back +$'
-dmready:   db 'ready       $'
-dmnotrdy:  db 'not ready   $'
+; --- Laufwerksmenue ---
+dmtop:     db '+-- Laufwerk waehlen -+$'
+dmbot:     db '+ jk ENTER  ESC zurueck$'
+dmready:   db 'bereit      $'
+dmnotrdy:  db 'nicht bereit$'
 dmunknown: db '            $'
-nrmsg1:    db ' Disk in drive $'
-nrmsg2:    db ': not ready.  R=Retry  S=Select another $'
+nrmsg1:    db ' Diskette in Laufwerk $'
+nrmsg2:    db ': nicht bereit.  R=Wiederh.  S=Anderes $'
+
+; --- Modusumschaltung ---
+mode_a_msg: db ' Modus: Buchstaben (DOS-2.1-tauglich) $'
+mode_f_msg: db ' Modus: Funktionstasten (NC-nah) $'
+; Platzhalter fuer noch nicht fertige F-Tasten-Funktionen
+msg_todo:   db ' Funktion noch nicht verfuegbar.     $'
 
 ; --- int24 / probe / menu state ---
 oldint24off: dw 0
@@ -2218,6 +2434,9 @@ probedta:  db 43 dup(0)
 
 actpanel:  dw 0
 monoflag:  dw 0
+modeflag:  dw 0              ; 0 = Buchstaben, 1 = Funktionstasten
+inipath:   db 'A:\DMVCMD.INI',0  ; wird in ini_path mit dem Startlaufwerk gefuellt
+inibuf:    db 0
 curcol:    dw 0
 rowi:      dw 0
 entidx:    dw 0
@@ -2245,13 +2464,13 @@ dsthand:   dw 0
 srcpath:   db 80 dup(0)
 dstpath:   db 80 dup(0)
 copybuf:   db 512 dup(0)
-msg_copyok:  db ' File copied.        $'
-msg_copyerr: db ' Copy failed.        $'
-cc_top:    db '+-- Copy file ----------------------------+$'
-cc_l1:     db '| Copy  ',0
-cc_l2:     db '| from  ',0
-cc_l3:     db '| to    ',0
-cc_prompt: db '|   ENTER = OK      ESC = Cancel          |$'
+msg_copyok:  db ' Datei kopiert.      $'
+msg_copyerr: db ' Kopie fehlgeschlagen.$'
+cc_top:    db '+-- Datei kopieren ------------------------+$'
+cc_l1:     db '| Datei ',0
+cc_l2:     db '| von   ',0
+cc_l3:     db '| nach  ',0
+cc_prompt: db '|   ENTER = OK      ESC = Abbruch         |$'
 cc_bot:    db '+-----------------------------------------+$'
 dlgbuf:    db 48 dup(0)
 

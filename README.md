@@ -6,7 +6,7 @@ mit Z80 und 8088 aus den 1980er-Jahren. Alles läuft unter MS-DOS 2.11
 
 | Programm | Verzeichnis | Stand |
 |---|---|---|
-| DMVCMD – ANSI-Dualpanel-Dateimanager | `dmvcmd/` | v1.0, in MAME getestet |
+| DMVCMD – ANSI-Dualpanel-Dateimanager | `dmvcmd/` | v1.1, in MAME getestet |
 | GEM: Anwendungen, Zubehör, Bildschirmschriften (System folgt) | `gem/` | Stufe 3x, in MAME getestet |
 | SYNDEMO – Synthesizer-Demo und Programmierschnittstelle | `SYNDEMO/` | in MAME getestet |
 | DMVTRAK – MOD-Player und Tracker | `DMVTRAK/` | in MAME getestet |
@@ -30,7 +30,7 @@ Gebraucht wird NASM und – zum Testen – ein MAME mit DMV-Treiber.
 
 ```
 cd dmvcmd
-sh build.sh            # -> ../images/dmvcmd_v10.img (Datendiskette)
+sh build.sh            # -> ../images/dmvcmd_v11.img (Datendiskette)
 ```
 
 Der Build übersetzt **nur für den 8086** (Pre-Include `cpu8086.inc`): ohne
@@ -39,8 +39,8 @@ DMV nicht kennt. Eine 386-Anweisung lässt den Build mit „no instruction for
 this cpu level" fehlschlagen.
 
 Die Versionsnummer steht zentral in `build.sh` (`VER=`) und muss zum Titel
-in `dmvcmd.asm` passen. Der Build legt die Versions-Textdatei `DMVCMD.V10`
-mit aufs Abbild und benennt es nach der Version (`dmvcmd_v10.img`).
+in `dmvcmd.asm` passen. Der Build legt die Versions-Textdatei `DMVCMD.V11`
+mit aufs Abbild und benennt es nach der Version (`dmvcmd_v11.img`).
 
 ## Testen
 
