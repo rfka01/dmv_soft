@@ -1,0 +1,421 @@
+GEM fuer die NCR DMV - Stufe 3y (Testfassung, 16.11.2026)
+========================================================
+
+Inhalt: FreeGEM 3 (AES 3.0, Desktop 3.2.3, GEMVDI) aus dem OpenGEM-SDK,
+GPL, dazu der neue Bildschirmtreiber SDDMV9.VGA. Nur zum Testen.
+
+Voraussetzungen
+  MS-DOS 3.3 der DMV auf Festplatte, Laufwerk C:
+  K235 (V20 mit Interrupts) - das AES braucht den Zeittakt (INT 1Ch).
+  Mit K230/K231 haengt GEM beim Start noch (Zeitbasis K803 folgt).
+  Mindestens 512 KB.
+
+Einspielen
+  Diskette 1 in A:, dann  A:GEMPREP  (fragt erst ab, dann nach Diskette 2)
+  Starten mit  C:\GEM   (Beenden: Datei/Quit oder Ctrl-Q)
+
+Bildschirm
+  640 x 400, einfarbig, nur die gruene Ebene - auch auf der Farbkarte.
+  Rot und Blau bleiben unberuehrt (ECODRIVE).
+
+Maus K806 (neu in Stufe 2)
+  Wird beim Start von GEM gesucht (Haelfte 2A, Erkennung des DOS und
+  Protokollprobe). Abgefragt wird ohne Interrupt: bei jedem VDI-Aufruf
+  und mit K235 zusaetzlich im Zeittakt.
+  Linke Taste = Klick, rechte Taste = rechte GEM-Taste.
+  MAME: -slot2 k806 (Maustyp im MAME-Menue einstellbar).
+  Ist die Maus da, startet die Tastaturmaus ausgeschaltet.
+
+Serielle Maus an der K801 (neu in Stufe 3u)
+  Ist keine K806 da, sucht der Treiber eine K801 (2661 laut Erkennung
+  des DOS), schaltet DTR und RTS ein und wartet auf das "M" einer
+  Microsoft- oder Logitech-Maus (1200 Baud, 7N1). Eine K801 ohne Maus
+  bleibt unveraendert. Noetig: K235 und ein Kabelwandler, der DTR auf
+  DCD und DSR brueckt (MAME: K801 Cable Converter "User-wired (serial
+  mouse)", -slotN k801 -slotN:k801:rs232 microsoft_mouse).
+  Der 2661 puffert nur zwei Zeichen, und der Interrupt der K801 folgt
+  dem Sender. Darum laeuft der Zeittakt waehrend GEM achtmal so
+  schnell (146 Hz) und holt die Zeichen ab; die DOS-Uhr bekommt
+  weiter jeden achten Takt. Beim Beenden von GEM wird er
+  zurueckgestellt. Nur in MAME getestet.
+
+Tastaturmaus (an, wenn keine Maus gefunden wird)
+  Pfeiltasten          Zeiger 8 Punkte
+  Ctrl + Pfeiltaste    Zeiger 1 Punkt
+  POS1                 Klick, zweimal schnell = Doppelklick
+  Ctrl + POS1          Shift-Klick (Mehrfachauswahl)
+  Shift + Plus (Zbl.)  Ziehen ein / aus
+  Ctrl + Plus (Zbl.)   Tastaturmaus aus / ein (ohne Maus verschwindet
+                       dabei der Zeiger; kein Ton mehr)
+Bei ausgeschalteter Tastaturmaus gehen die Pfeile als Tasten an GEM.
+
+Weitere Tasten
+  F1-F10 -> F1-F10, Shift/Ctrl-F1..F10 wie am PC,
+  F13 Bild hoch, F14 Bild runter, F15 Ende, Ctrl-F13/F14,
+  CLR -> Entf, Shift-Plus (bei aus) -> Einfg, Umlaute -> GEM-Zeichensatz.
+
+Neu in Stufe 3y
+  - GEMPREP fragt zuerst alles ab (mit CHOICE aus dem DOS-Paket der DMV,
+    liegt auf Diskette 1) und kopiert erst danach:
+      Bildschirm einfarbig oder Farbe (kein GEMFARBE mehr noetig),
+      vorhandene Desktop-Einstellungen behalten,
+      Zubehoer einzeln: Uhr und Kalender, Rechner, Notizblock
+        (nicht gewaehltes liegt als *.AC_ bereit, GEMZUB EIN holt es),
+      Bildschirmschriften ein oder aus.
+    Strg-C bei einer Frage bricht ab, bevor etwas kopiert wird.
+  - Jede neue Testfassung bekommt eine eigene Stufe im Namen
+    (DMV-OpenGEM-v3y-...), damit keine aelteren Disketten durcheinander-
+    kommen.
+
+Neu in Stufe 3x
+  - "Desktop-Info" (Menue DESKTOP) zeigt unten den freien
+    Speicher: "Frei" ist der groesste freie Block, "fuer Programme" der
+    Platz, den ein vom Desktop gestartetes Programm bekommt.
+  - FREIMEM entfaellt dafuer; die Installation loescht es. Damit sind
+    wieder Uhr, Rechner und Notizblock im Menue: GEM laedt hoechstens
+    drei Zubehoere (fest im AES) und nur, solange einem Programm 206 KB
+    bleiben. DMVMEM (GOODIES) zeigt die Speicherbelegung genauer.
+  - Die Installation heisst wie bei DR GEM: A:GEMPREP (statt GEMKOPIE),
+    Teil 2 C:\GEMPREP2.BAT; ein altes C:\GEMKOP2.BAT wird geloescht.
+  - GEMVDI wird jetzt aus der Quelle gebaut.
+  - GEMVDI laedt Bildschirmschriften auch mit mehr als 512 KB freiem
+    Speicher (1-MB-Karte): der Lader rechnete mit Vorzeichen und lud
+    dann keine Schrift ("0 nachgeladen"). Aenderung: VDI-DMV.DIF.
+  - Die Art-deco-Schrift heisst jetzt "Falsifikata halbfett condensed"
+    (FH*.VGA, weiter Id 62) - der Name Plagiata war leider schon
+    vergeben. Die Installation ersetzt die PH*.VGA.
+  - Bildschirmschrift Decision Line (Id 60, 10-36 pt) aus dem
+    Zeichengenerator der DMV kommt mit nach C:\GEMAPPS\SCHRIFT.
+  - Neue Diskettennamen: DMV OpenGEM v3x System (Diskette 1) und
+    DMV OpenGEM v3x Treiber (Diskette 2; Treiber, Zubehoer, Schriften).
+    Mit Drucker und GEM Output kommt eine dritte (Ausgabe) dazu.
+
+Neu in Stufe 3w
+  - Eigenes Zubehoer statt CALCLOCK (Menue DESKTOP):
+    Uhr und Kalender: Wochentag, Datum, Uhrzeit (jede Sekunde neu) und
+      der Monatskalender, heute markiert; < und > (oder - und +)
+      blaettern die Monate.
+    Rechner: + - * / mit 4 Nachkommastellen, Vorzeichen, Rueckschritt,
+      C; Maus oder Tastatur (Ziffern , . + - * / = Eingabe, Esc).
+    Notizblock: 12 Zeilen zu 40 Zeichen, gespeichert in
+      C:\GEMAPPS\GEMSYS\NOTIZ.TXT (Sichern / Abbruch).
+    C:\GEMZUB AUS schaltet das Zubehoer fuer Paint und Co. ab.
+  - Neue Bildschirmschriften aus freien Vorlagen, gepackt wie bei GEM:
+    Swiss (TeX Gyre Heros) und Dutch (TeX Gyre Termes) in denselben
+    Groessen und Massen wie bisher, dazu "Falsifikata halbfett condensed" - Art deco
+    im Stil der Peignot: Kleinbuchstaben als kleine Versalien, nur
+    b d f h k l mit Ober- und g j p y mit Unterlaenge, kraeftige
+    Senkrechte, feine Waagerechte, f mit deutlichem Querstrich
+    (Grundlage Federo, SIL OFL). Peignot
+    entfaellt. Einschalten mit C:\GEMSCHR EIN; waren die Schriften schon
+    an, nimmt die Installation die neuen gleich mit.
+
+Neu in Stufe 3v
+  - Kopieren auf eine vorhandene Datei: nach dem Dialog "Name
+    existiert" kam "findet den Katalog oder die Datei nicht" und das
+    Kopieren brach ab. Der Desktop las den neuen Namen aus dem falschen
+    Feld (Fehler im FreeGEM-Desktop). Jetzt wird ueberschrieben bzw.
+    unter dem neuen Namen kopiert; dasselbe beim Katalog-Namen.
+
+Neu in Stufe 3u
+  - Serielle Maus an der K801 (siehe oben).
+  - SCHRIFT.APP zeigt nur Groessen, die es als Datei gibt; die
+    abgeschnittenen Reste hochgerechneter Groessen unten am Schirm
+    sind weg.
+
+Neu in Stufe 3t
+  - Bildschirmschriften (GDOS): Swiss und Dutch in 7, 10, 14, 18, 20,
+    28, 36 und 48 Punkt liegen nach der Installation in C:\GEMAPPS\SCHRIFT.
+    C:\GEMSCHR EIN schaltet sie ein, C:\GEMSCHR AUS wieder aus.
+    Eingeschaltet laedt jedes Programm, das Schriften anfordert (Paint,
+    SCHRIFT.APP), alle Groessen: rund 90 KB weniger Speicher fuer das
+    Programm. Der Desktop selbst laedt keine Schriften.
+  - SCHRIFT.APP (C:\GEMAPPS): zeigt alle Schriften mit allen Groessen
+    und den Speicher, den sie belegen. Klick blaettert weiter.
+  - Treiber: Text hoeher als 64 Zeilen (grosse Schriften) wird in
+    Streifen gezeichnet; vorher fehlte unten ein Stueck und es blieben
+    Farbreste stehen. Vergroesserte Schriften (doppelte Groesse) im
+    Sonderweg lagen im falschen Band.
+  - Treiber: drei Zugriffe auf eine Variable des Kopierens gingen in den
+    Code des Treibers statt in die Variable (zwei Byte Code wurden
+    kurzzeitig ueberschrieben). Behoben.
+  - Dateiauswahl: der Filter im Titel (z. B. *.*) wurde seit 3s
+    abgeschnitten (GEM.RSC zu knapp gepackt). Behoben.
+  - GEMKOPIE: Teil 2 laeuft aus C:\GEMKOP2.BAT (nach dem Diskettenwechsel
+    liest DOS nicht mehr in der Stapeldatei auf der Diskette weiter);
+    falsche Diskette wird erkannt und erneut angefordert.
+  - In MAME getestet: Desktop mono und Farbe Bild fuer Bild gleich wie
+    3s, SCHRIFT.APP mono und Farbe, 1st Word Plus 2.0 mit Dateiauswahl.
+
+Neu in Stufe 3s
+  - Mehr Speicher fuer Programme: der Desktop belegt 13 KB weniger
+    (er forderte beim Start ein volles 64-KB-Datensegment an, gebraucht
+    werden rund 50 KB), DESKTOP.RSC und GEM.RSC ohne die bei der
+    Uebersetzung liegengebliebenen englischen Texte (-4,8 KB und
+    -2,1 KB). Frei mit Desktop in MAME (512 KB): Farbe 71 -> 91 KB,
+    Farbe mit Rechner/Uhr 63 KB (laedt jetzt mit), einfarbig 129 KB.
+  - In MAME getestet: Desktop Farbe und einfarbig, Fenster, Menues,
+    Standardwerte, Desktop-Info, Meldungen, Rechner, Druckspooler.
+
+Neu in Stufe 3r
+  - Fenster-Animation bei der Auslieferung wieder aus (DESKTOP.INF,
+    FARBE.CFG, MONO.CFG); einschalten unter Optionen/Standardwerte.
+
+Neu in Stufe 3q
+  - Voreinstellungen: Datum TT.MM.JJ, Uhrzeit 24 Stunden, Fenster-
+    Animation an (ab 3r wieder aus). Wer schon
+    installiert hat: nach A:GEMKOPIE einmal C:\GEMFARBE bzw.
+    C:\GEMMONO aufrufen.
+  - Uhr (CALCLOCK): 24 Stunden ohne am/pm, Datum als TT.MM.JJ.
+    Stunde stellen nimmt 0 bis 23; das am/pm-Feld bleibt leer.
+  - Rechner und Uhr in Farbe passend zum Schema: Anzeige des Rechners
+    und Zeitzeile der Uhr weiss statt gelb bzw. gruen; Rechner
+    einfarbig ohne Punktraster im Hintergrund.
+  - In MAME getestet: Uhr und Rechner mono und Farbe.
+
+Neu in Stufe 3j bis 3p
+  - Farbschema fuer die DMV (FARBE.CFG): Fensterkopf, Schieber,
+    Infozeile und Knoepfe in Vollfarben statt Punktmustern. Ein
+    Muster kostet zwei Fuellvorgaenge (Vorder- und Hintergrund), und
+    das alte Schiebermuster wiederholte sich erst nach 16 Punkten, so
+    dass es Zeile fuer Zeile gezeichnet werden musste. Der Schreibtisch
+    behaelt sein Ziegelmuster (8 x 8, schnell). Nach der Installation
+    einmal C:\GEMFARBE aufrufen.
+  - Treiber: Arbeitsband wieder 64 Zeilen. Mit 16 Zeilen (Stufe 3j,
+    GEM19) hing die Maus, und es blieben Farbreste und Striche stehen
+    (Befund rfka01) - der Mauszeiger und einige Zeichenwege brauchen
+    mehr als 16 Zeilen am Stueck.
+  - Fehler behoben: transparentes Kopieren (Symbole, vrt_cpyfm) ueber
+    mehrere Baender zeichnete ab dem zweiten Band falsch (rastop
+    ueberschreibt den Schreibmodus). Betraf bisher Bilder ueber 64
+    Zeilen, etwa in Paint.
+  - AES ohne EMS-Unterstuetzung (die brauchte nur ein Schreibtischbild
+    aus einer Datei; die DMV hat kein EMS). GEM.EXE 736 Byte kleiner.
+  - Diskettensymbol: 5,25-Zoll-Diskette statt 3,5 Zoll (DESKHI.ICN,
+    Symbol 1), Laufwerksbuchstabe auf dem Etikett.
+  - Absturz behoben (Befund rfka01): Fenster-Animation im Dialog
+    "Standardwerte" umschalten und OK sprang seit Stufe 3h im AES an
+    die Adresse 0 - die Funktion, die die Einstellung sofort
+    uebernimmt, stand in der Quelle hinter einem Strg-Z und wurde
+    nie uebersetzt; der Linker meldete das nicht. Je nach Lage folgte
+    ein Haenger oder ein Absturz in den Textbetrieb. Der Bau prueft
+    jetzt auf solche Luecken. Die Animation schaltet jetzt auch ohne
+    Neustart um.
+  - Farbschema (3o): Schieber weiss auf dunkelblauer Leiste,
+    Schreibtisch hellblau (Cyan) ohne Muster. Wirksam nach
+    C:\GEMFARBE.
+  - 3p: Schreibtisch hellblau als Raster aus Blau und Weiss.
+    FARBE.CFG schaltet die Fenster-Animation jetzt wie MONO.CFG aus
+    (Befund DMVBILD).
+  - 3p: Senkrechte Linien zeichnet der 7220 selbst (Linienbefehl,
+    ein Befehl je Linie und Ebene statt einer Befehlsfolge je Punkt;
+    Wunsch DMVBILD). Desktopaufbau in MAME Farbe 26,8 -> 17,2 s,
+    mono 16,0 -> 10,9 s GDC-Zeit, Bilder Punkt fuer Punkt gleich.
+  - In MAME getestet: Desktop mono und Farbe, Menue, Gummiband, Maus.
+
+Neu in Stufe 3i
+  - Flaechen fuellt der Grafikprozessor 7220 jetzt selbst (Befehl
+    GCHRD, wie NCRs GRAPH-Bibliothek und DMVGRAF): je Ebene ein Befehl
+    fuer ein Band von 32 Zeilen statt vier Befehle je Zeile und Ebene.
+    Gilt fuer alle Muster, die sich nach 8 Punkten wiederholen (voll,
+    Raster, Schraffuren); andere Muster zeichnet der alte Weg. In MAME
+    halbiert das die GDC-Befehle beim Start des Desktops; die Bilder
+    sind Punkt fuer Punkt gleich wie mit Stufe 3h.
+  - Lesen aus dem Grafikspeicher (RDAT): bleibt danach ein Wort im
+    FIFO liegen (vermutet fuer den echten 7220, gemessen ist es noch
+    nicht), wird es abgeholt und verworfen. Vorher haette der Treiber
+    darauf ewig gewartet.
+  - Maus K806 nach der Anleitung "Hardware erkennen": ein leerer
+    Steckplatz liefert seine Portadresse zurueck, die K806 meldet sich
+    nach Befehl 00h ueber F1 (Statusbit 3) und mit genau fuenf Bytes.
+  - In MAME getestet: Desktop mono und Farbe, Fenster, Menues, Maus,
+    Start ohne K806.
+
+Neu in Stufe 3h
+  - GEM.EXE (AES) ist aus den Quellen der FreeGEM-AES 3.0 (GPL) mit
+    Pacific C neu gebaut. Neue Einstellung fuer alle Programme:
+      GEM.AES.Animation: 0   in GEM.CFG schaltet die Zoom-Rahmen ab
+    (graf_growbox/shrinkbox/movebox und das Aufzoomen von Dialogen),
+    egal welcher Desktop oder welches Programm sie anfordert. Wirkt
+    beim Start und sofort, wenn ein Programm die Einstellung mit
+    prop_put setzt.
+  - Der Desktop setzt sie ueber "Standardwerte einstellen / Fenster-
+    Animation" und uebernimmt beim Start den Wert aus GEM.CFG.
+  - Ungenutzte Funktionen im AES entfernt (sonst passt der Code mit
+    dem verfuegbaren Compiler nicht in 64 KB).
+  - Quellaenderungen (GPL): AES-DMV.DIF und DESK-DMV.DIF auf Diskette 2.
+  - In MAME getestet: Desktop, Ordner, Paint, Schalter im Dialog,
+    GEM.CFG beim Start (auch mit dem Original-FreeGEM-Desktop).
+
+Neu in Stufe 3g
+  - Farbe: Flaechen und alles, was ueber das Band geht, werden Zeile
+    fuer Zeile in allen drei Ebenen geschrieben. Vorher kam erst die
+    ganze Flaeche in Gruen, dann Rot, dann Blau - dreimal sichtbar
+    ueberstrichen. Das Tempo bleibt gleich, das Bild ist im Test Punkt
+    fuer Punkt dasselbe. Schmale hohe Stuecke (Rahmenkanten) gehen
+    weiter spaltenweise, Ebene fuer Ebene.
+
+Neu in Stufe 3f
+  - Zwei Disketten. Diskette 1: GEM, Desktop, Einstellungen, Batch-
+    dateien. Diskette 2: Treiber MONO.DRV/FARBE.DRV, Zubehoer.
+  - Der Desktop zeichnet die Fenster beim Start nur noch einmal (vorher
+    stand jede Dateiliste zweimal auf dem Schirm).
+  - C:\GEM wertet den Rueckgabewert von DMVKEY /X aus: war DMVKEY nicht
+    geladen, wird es sofort wieder entfernt und bleibt auch nach GEM weg.
+
+Neu in Stufe 3e
+  - C:\GEM lagert DMVKEY (ab der Fassung mit /X) fuer die Dauer von GEM
+    aus: 4,7 KB mehr fuer GEM-Programme, Gedaechtnis und Tasten-
+    belegungen kommen danach zurueck (DMVKEY.TMP in GEMSYS).
+
+Neu in Stufe 3d
+  - Optionen / Standardwerte einstellen: neues Feld "Fenster-Animation".
+    Ohne Haken zeichnet der Desktop beim Oeffnen, Schliessen und
+    Vergroessern von Fenstern keine Zoom-Rahmen mehr. Mit "Desktop-Werte
+    sichern" bleibt die Einstellung erhalten (DESKTOP.INF, #E-Zeile,
+    drittes Byte Bit 10h). Vorgabe: an.
+    Gilt nur fuer den Desktop; Dialoge in Programmen wie Paint zoomt
+    weiter das AES.
+  - DESKTOP.APP ist dafuer aus den Quellen des FreeGEM-Desktops 3.2.3
+    (GPL) neu gebaut, mit Pacific C 7.51. Drei Ausdruecke der Form *p++
+    sind umgeschrieben, weil der Codegenerator mit -Zg daran scheitert.
+    Die Quellaenderungen liegen bei rfka01 als desktop-dmv.diff.
+  - In MAME getestet: Dialog, Abschalten, Sichern, Neustart.
+
+Neu in Stufe 3c
+  - Absturz beim Start von GEM Paint behoben (Sanduhr, Zeiger steht).
+    Ursache war nicht der Treiber: GEMVDI sucht in GEMSYS alle Dateien
+    *.VGA als Bildschirmzeichensaetze und merkt sie sich in VGAFSTR.INF.
+    Seit Stufe 2f lagen dort die Treiberkopien MONO.VGA und FARBE.VGA.
+    Paint laedt beim Start die Zeichensaetze (vst_load_fonts); GEMVDI
+    las dabei einen Treiber als Zeichensatz und ueberschrieb sich selbst.
+    Die Kopien heissen jetzt MONO.DRV und FARBE.DRV. GEMKOPIE loescht
+    alte MONO.VGA, FARBE.VGA und VGAFSTR.INF; GEMMONO und GEMFARBE
+    loeschen VGAFSTR.INF (GEMVDI legt sie neu an).
+  - In MAME getestet mit der Festplatte von rfka01: Paint startet
+    einfarbig mit dem Treiber mit Puffer und mit dem direkten Treiber.
+    Der direkte Treiber ist in MAME deutlich langsamer (Paint braucht
+    knapp eine Minute, bis die Zeichenflaeche steht).
+  - In Farbe meldet Paint auf der 512-KB-DMV in MAME (mit DOS, DMVKEY
+    und KEYCLICK) auch ohne Zubehoer "Zuwenig Arbeitsspeicher": es
+    belegt alles Freie (rund 140 KB) und braucht fuer die farbige
+    Zeichenflaeche noch mehr. Kein Absturz mehr, aber noch zu eng.
+  - GEMMONO und GEMFARBE schalten CALCLOCK nicht mehr heimlich ein;
+    GEMKOPIE laesst abgeschaltetes Zubehoer abgeschaltet.
+  - Auf dieser Diskette: MONO.DRV/FARBE.DRV = direkte Treiber.
+
+Neu in Stufe 3b
+  - Fehler behoben: Flaechen, die nicht auf 16 Punkte genau anfangen
+    oder enden, setzten in MAME die Nachbarpunkte im Randwort auf
+    schwarz (der schwarze Balken links an Meldungen, Reste in Farbe).
+    MAMEs uPD7220 loescht beim Schreibmodus "Ersetzen" alle Bits
+    ausserhalb der Maske. Der Treiber ersetzt jetzt nur noch ganze
+    Worte; Randworte gehen ueber "Bits setzen" und "Bits loeschen".
+  - C:\GEMZUB AUS schaltet das Zubehoer ab (Rechner/Uhr, SNAPSHOT aus
+    Paint ...), C:\GEMZUB EIN wieder an. FREIMEM bleibt an.
+    Im Test braucht GEM Paint auf einer 512-KB-DMV in Farbe genau
+    diesen Platz: mit Zubehoer "Zuwenig Arbeitsspeicher", ohne startet
+    es (die Zeichenflaeche ist dann kleiner, schraffiert ist, was nicht
+    in den Speicher passt). Einfarbig startet Paint auch mit Zubehoer.
+  - Dass Fenster sichtbar mehrfach aufgebaut werden, macht der Desktop
+    selbst (er zeichnet z.B. die Dateiliste zweimal). Mit dem alten
+    Puffer sah man nur das Endergebnis.
+
+Neu in Stufe 3a: Treiber ohne Schattenpuffer
+  - MONO.VGA und FARBE.VGA zeichnen jetzt direkt in den Grafikspeicher
+    der DMV (ueber den uPD7220). Statt eines Puffers fuer den ganzen
+    Schirm gibt es nur noch ein Band von 64 Zeilen: was gezeichnet wird,
+    holt der Treiber ueber RDAT aus dem GDC, laesst die Routinen des
+    SDK darin arbeiten und schreibt es zurueck. Flaechen und lange Linien
+    schreibt er ganz ohne Lesen (MASK + WDAT setzen/loeschen/umkehren).
+  - Speicher: einfarbig gut 20 KB mehr frei als vorher, Farbe rund
+    65 KB mehr. Farbe laeuft im Test ab etwa 416 KB freiem Speicher,
+    so viel wie vorher einfarbig; Zubehoer laedt das AES nur, wenn
+    darueber hinaus Platz ist. C:\GEMFARBE schaltet Rechner/Uhr nicht
+    mehr ab.
+  - Im Test ist das Bild Punkt fuer Punkt gleich wie mit dem alten
+    Treiber (Desktop, Menues, Meldungen, Fenster und Symbole ziehen,
+    Rechner, Uhr, Farbe).
+  - Neu ist das Lesen aus dem GDC (RDAT) - das lief bisher nur in
+    DMVSNAP auf echter Hardware. Wie schnell das auf der DMV ist, zeigt
+    erst der Test. Der alte Treiber mit Puffer liegt auf GEMTEST9.IMG.
+
+Neu in Stufe 2h
+  - FREIMEM.ACC: Menue DESKTOP / Freier Speicher zeigt den groessten
+    freien Block und die Summe aller freien Bloecke unter GEM. Bleibt
+    auch mit C:\GEMFARBE eingeschaltet (nur 1 KB).
+  - Hinweis: Das AES haelt fuer ein Programm 206 KB frei und laedt
+    Zubehoer nur, wenn darueber hinaus Platz ist.
+
+Neu in Stufe 2f: Farbtreiber
+  - FARBE.VGA: 640 x 400 in 8 Farben (alle drei Ebenen). Einschalten
+    mit C:\GEMFARBE, zurueck mit C:\GEMMONO. Beide tauschen nur
+    SDDMV9.VGA und GEM.CFG aus (GEM laedt den ersten SD*-Treiber).
+  - Farben: weiss, schwarz, rot, gruen, blau, cyan, gelb, magenta.
+    Die GEM-Farben 8-15 (Grau und die dunklen Toene) werden auf 0-7
+    gelegt - die DMV hat keine Helligkeitsstufe.
+  - FARBE.CFG ist die Farbeinstellung aus FreeGEM (blauer Hintergrund,
+    cyanfarbene Fenster). Rechner und Uhr sind farbig.
+  - Speicher: der Bildpuffer braucht 96000 statt 32000 Byte. Die DMV
+    hat hoechstens 512 KB (64 KB + K208). Mit Farbe reicht das nur ohne
+    Zubehoer: C:\GEMFARBE benennt CALCLOCK.ACC in CALCLOCK.AC_ um,
+    C:\GEMMONO macht das rueckgaengig. Fehlt Speicher, bleibt GEM nach
+    dem Hintergrund stehen (der Desktop selbst passt nicht mehr hinein).
+  - Mit ECODRIVE: eine belegte Ebene bleibt unberuehrt, die Farben
+    stimmen dann nicht.
+  - Auf einer DMV ohne Farbkarte zeigt der Farbtreiber nur den gruenen
+    Anteil.
+
+Neu in Stufe 2e
+  - Zubehoer im Menue DESKTOP: Rechner, Uhr, Druckspooler (DR GEM
+    CalClock 1.2 aus FreeGEM, Texte deutsch). Uhr noch mit am/pm und
+    amerikanischem Datum.
+  - Schneller beim Ziehen: GEM loescht und zeichnet den Rahmen beim
+    Ziehen dauernd neu, auch ohne Bewegung. Der Treiber uebertraegt
+    jetzt nur, wenn GEM auf Eingaben wartet, nur die geaenderten
+    Stuecke (die vier Kanten statt der ganzen Flaeche), hohe schmale
+    Stuecke spaltenweise, und nichts, was schon so auf dem Schirm
+    steht. Im Test fiel der Aufwand beim Ziehen auf weniger als ein
+    Zwanzigstel.
+  - Fehler behoben: GEM ruft den Treiber fuer manche Arbeitsstationen
+    mit einer eigenen Kopie seiner Daten auf; die Verwaltung des
+    Bildschirms liegt jetzt nur noch an einer Stelle.
+
+Neu in Stufe 2b
+  - Desktop und AES auf Deutsch (Begriffe wie im deutschen DR GEM 3.1:
+    Katalog, Ikone, Abbruch, Standardwerte ...). Neu erkannte Platten
+    heissen jetzt "Festplatte" statt "Hard Disk".
+  - Das Fenster C:\ beim Start passt ganz auf den Schirm, der Anfasser
+    unten rechts ist zu sehen.
+  - Der Mauszeiger wird bei jedem VDI-Aufruf nachgezogen (weniger Ruckeln).
+
+Neu in Stufe 2 ausserdem
+  - Rot und Blau werden beim Wechsel in die Grafik geloescht, ausser
+    ECODRIVE belegt sie (dann bleiben sie unberuehrt).
+
+Was zu pruefen ist
+  - Desktop gruen, Fenster mit allen Bedienelementen
+  - Maus: Richtung, Tempo, Klick, Doppelklick, Ziehen (Fenster, Gummiband)
+  - Ctrl-Plus zweimal: Tastaturmaus aus und wieder an
+  - Grafikprogramm aus GEM starten: danach kein Rot/Blau mehr
+  - Zeiger bewegen, Menues, Doppelklick auf Laufwerk C oeffnet Fenster
+  - Fenster verschieben (Titel ziehen: Shift-Plus, Pfeile, Shift-Plus)
+  - Beenden: Bildschirm wieder Text, DOS-Eingabe sauber
+  - Ctrl-F7/F8 mit geladenem DMVSNAP 1.8: Abzug nach dem naechsten Leerlauf
+  - wie schnell sich Fenster und Menues aufbauen
+  - Symbol auf den Papierkorb ziehen, Fenster am Titel ziehen: bleibt
+    der Zeiger jetzt, wo er hingehoert?
+  - Rechner und Uhr aus dem Menue DESKTOP
+  - Tempo gegenueber GEMTEST9: Fenster oeffnen, verschieben, Menues,
+    Ziehen von Symbolen
+  - Farbe: C:\GEMFARBE, dann C:\GEM - startet es jetzt mit Zubehoer?
+    Beim Beenden: Text sauber, keine Farbreste?
+
+Bekannt
+  - Langsam: der ganze Schirm wird aus einem Puffer im Hauptspeicher
+    neu geschrieben; Beschleunigen ist Stufe 3.
+  - Drucken und Installer folgen.
+  - Der Schirm wird erst nachgefuehrt, wenn das Programm auf Eingaben
+    schaut (oder nach 32 VDI-Aufrufen); rechnet ein Programm lange,
+    ohne GEM zu fragen, steht der Zeiger so lange.
+

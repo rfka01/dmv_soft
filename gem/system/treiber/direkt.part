@@ -1,0 +1,1752 @@
+;----------------------------------------------------------------------
+; DIREKT: Treiber ohne Schattenpuffer.
+;
+; Der Grafikspeicher der DMV liegt hinter dem uPD7220. Die Zeichenroutinen
+; des SDK arbeiten aber auf Speicher, den sie mit ES:DI ansprechen. Statt
+; eines Puffers fuer den ganzen Schirm gibt es hier ein kleines "Band" von
+; BAND_ZEILEN Zeilen. touch (vor jedem Zeichnen aufgerufen, siehe
+; dmvupd.a86) holt das betroffene Rechteck ueber RDAT aus dem GDC ins Band
+; und setzt graph_plane so, dass Zeile y des Schirms auf Zeile
+; y - band_y1 des Bands faellt (80 Byte = 5 Paragraphen je Zeile). Die
+; Routinen des SDK zeichnen unveraendert. Beim naechsten touch oder am
+; Ende des VDI-Aufrufs geht das Rechteck zurueck in den GDC.
+;
+; Was hoeher ist als das Band, wird zerlegt (Flaechen, Kopieren) oder
+; direkt gezeichnet (lange Linien).
+;----------------------------------------------------------------------
+	public	COPY_RFM, txt_band, d_gtext_dmv
+	extrn	COPY_RFM0:near
+	extrn	d_gtext:near
+;
+; Daten-extrn nur unter dseg: unter cseg uebersetzt RASM86 jeden Zugriff
+; mit CS-Praefix (so schrieb mov COPYTRAN,0 bis Stufe 3t in den Code).
+;
+dseg
+	extrn	COPYTRAN:word
+	extrn	f_i_top:word, fi_botto:word, T_SCLSTS:word, ROT_CASE:word
+cseg
+BAND_ZEILEN	equ	64
+BAND_PARA	equ	BAND_ZEILEN * 5 + 4	;Paragraphen je Ebene (+ Reserve)
+
+G_RDAT		equ	0A0h			;Worte lesen
+G_WDATSET	equ	23h			;WDAT Wort, Bits setzen
+G_WDATRES2	equ	22h			;WDAT Wort, Bits loeschen
+G_WDATCOM	equ	21h			;WDAT Wort, Bits umkehren
+;
+; band_setzen: AX x1, BX y1, CX x2, DX y2 (auf dem Schirm, geordnet).
+; Schreibt das alte Band zurueck, laedt das neue. Hoeher als das Band:
+; nur die ersten BAND_ZEILEN Zeilen (Notbremse - die Aufrufer zerlegen
+; vorher).
+;
+band_setzen:
+	push	ax
+	push	bx
+	push	cx
+	push	dx
+	call	band_flush
+	pop	dx
+	pop	cx
+	pop	bx
+	pop	ax
+	push	ax
+	mov	ax,dx
+	sub	ax,bx
+	cmp	ax,BAND_ZEILEN
+	pop	ax
+	jb	bs_1
+	mov	dx,bx
+	add	dx,BAND_ZEILEN-1
+bs_1:	mov	band_x1,ax
+	mov	band_y1,bx
+	mov	band_x2,cx
+	mov	band_y2,dx
+	push	ax
+	mov	ax,bx			;graph_plane = band_seg - 5 * y1
+	mov	cx,5
+	push	dx
+	mul	cx
+	pop	dx
+	mov	cx,band_seg
+	sub	cx,ax
+	mov	graph_plane,cx
+	pop	ax
+	mov	cx,band_x2
+	call	band_laden
+	mov	band_aktiv,1
+	ret
+;
+; band_flush: das aktive Band in den GDC zurueckschreiben
+;
+band_flush:
+	cmp	band_aktiv,0
+	jnz	bf_los
+	ret
+bf_los:	mov	band_aktiv,0
+	push	ax
+	push	bx
+	push	cx
+	push	dx
+	push	si
+	push	di
+	push	es
+	push	ds
+	push	cs
+	pop	ds
+	mov	ax,band_x1
+	mov	bx,band_y1
+	mov	cx,band_x2
+	mov	dx,band_y2
+	call	rechteck
+	pop	ds
+	pop	es
+	pop	di
+	pop	si
+	pop	dx
+	pop	cx
+	pop	bx
+	pop	ax
+	ret
+;
+; band_laden: AX x1, BX y1, CX x2, DX y2 - Rechteck aus dem GDC ins Band
+; (ES = graph_plane, schon umgerechnet). Je Zeile CURS, FIGS DC = Anzahl
+; (beim Lesen ist DC die Anzahl, nicht Anzahl - 1), RDAT, dann Byte fuer
+; Byte abholen, je acht Worte ein Auftrag wie bei NCR.
+;
+band_laden:
+	push	ax
+	push	bx
+	push	cx
+	push	dx
+	push	si
+	push	di
+	push	bp
+	push	es
+	push	ds
+	push	cs
+	pop	ds
+	mov	si,cx
+	mov	cl,4
+	shr	ax,cl			;AX = erstes Wort
+	shr	si,cl
+	sub	si,ax
+	inc	si
+	mov	bl_nw,si		;Worte je Zeile
+	sub	dx,bx
+	inc	dx
+	mov	bl_zl,dx
+	push	ax
+	mov	ax,bx
+	mov	cx,WORTE_ZEILE
+	mul	cx
+	pop	cx
+	add	ax,cx
+	mov	bl_gdc0,ax		;Wortadresse im GDC
+	shl	ax,1
+	mov	bl_di0,ax		;Byte im Band (relativ graph_plane)
+	mov	ax,bl_zl
+	mov	bl_zl0,ax
+	cld
+	mov	bl_eb,0
+bl_ebene:
+if num_planes gt 1
+	mov	bx,bl_eb
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jz	bl_eb1
+	jmp	bl_ebw			;ECODRIVE: nicht anfassen
+bl_eb1:	shl	bx,1
+	mov	ax,eb_seg[bx]
+	add	ax,graph_plane
+	mov	es,ax
+	mov	ax,bl_gdc0
+	add	ax,eb_gdc[bx]
+	mov	bl_gdc,ax
+else
+	mov	es,graph_plane
+	mov	ax,bl_gdc0
+	mov	bl_gdc,ax
+endif
+	mov	di,bl_di0
+	mov	ax,bl_zl0
+	mov	bl_zl,ax
+bl_zeile:
+	push	di
+	cmp	band_rand,0		;nur die Randworte?
+	jz	bl_alle
+	cmp	bl_nw,2
+	jbe	bl_alle
+	mov	ax,bl_gdc
+	mov	cx,1
+	call	bl_lies
+	mov	ax,bl_nw		;letztes Wort
+	dec	ax
+	pop	di
+	push	di
+	add	di,ax
+	add	di,ax
+	add	ax,bl_gdc
+	mov	cx,1
+	call	bl_lies
+	jmps	bl_zw
+bl_alle:
+	mov	ax,bl_gdc
+	mov	cx,bl_nw
+	call	bl_lies
+bl_zw:	pop	di
+	add	di,bytes_line
+	mov	ax,bl_gdc
+	add	ax,WORTE_ZEILE
+	mov	bl_gdc,ax
+	dec	bl_zl
+	jz	bl_ebw
+	jmp	bl_zeile
+bl_ebw:	inc	bl_eb
+	cmp	bl_eb,num_planes
+	jae	bl_fertig
+	jmp	bl_ebene
+bl_fertig:
+	pop	ds
+	pop	es
+	pop	bp
+	pop	di
+	pop	si
+	pop	dx
+	pop	cx
+	pop	bx
+	pop	ax
+	ret
+;
+; bl_lies: AX = Wortadresse im GDC, CX = Worte, ES:DI = Ziel (DI laeuft mit)
+;
+bl_lies:
+bl_stueck:
+	mov	bp,cx
+	cmp	bp,8
+	jbe	bl_s1
+	mov	bp,8
+bl_s1:	sub	cx,bp
+	push	cx
+	push	ax
+	call	gdc_ruhe
+	mov	al,G_CURS
+	call	gdc_k
+	pop	ax
+	push	ax
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	call	gdc_ruhe
+	mov	al,G_FIGS
+	call	gdc_k
+	mov	al,02h
+	call	gdc_p
+	mov	ax,bp
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	call	gdc_ruhe
+	mov	al,G_RDAT
+	call	gdc_k
+	mov	cx,bp
+	shl	cx,1			;Bytes
+	mov	bx,offset umkehr
+bl_byte:
+	xor	dx,dx			;Zeitsperre
+bl_w:	in	al,GDC_STAT
+	test	al,GS_BEREIT
+	jnz	bl_da
+	dec	dx
+	jnz	bl_w
+	mov	al,0FFh			;nichts gekommen: weiss
+	jmps	bl_ab
+bl_da:	in	al,GDC_CMD
+	xlat	umkehr
+bl_ab:	stosb
+	loop	bl_byte
+	pop	ax
+	add	ax,bp			;naechste acht Worte
+	pop	cx
+	or	cx,cx
+	jnz	bl_stueck
+	call	figs_null
+	ret
+;
+; figs_null: FIGS mit DC = 0 (der GDC behaelt DC nach RDAT, das naechste
+; WDAT wuerde sonst DC+1 mal schreiben - Befund DMVSNAP)
+;
+figs_null:
+	call	gdc_ruhe
+	xor	cx,cx
+	call	gdc_figs
+	ret
+;
+; BOX_FILL: direkt in den GDC, ohne zu lesen. Je Zeile das Musterwort
+; (patptr, Index y and patmsk), umgedreht in die Bitfolge des GDC, und je
+; nach Schreibmodus:
+;   Ersetzen:      Wort = not Muster (Farbe) bzw. FFFF (Farbe 0, ohne
+;                  NEXT_PAT: HOLLOW), WDAT ersetzen
+;   transparent:   Musterbits loeschen (Farbe) bzw. setzen (Farbe 0)
+;   XOR:           Musterbits umkehren
+;   invers transp: die anderen Bits loeschen bzw. setzen
+; (rev_vid: im Speicher heisst 0 Farbe, 1 weiss - wie box_replace usw.)
+; Je Zeile linkes Randwort, Mitte (ein Wort, DC-mal wiederholt), rechtes
+; Randwort; die Maske kommt ins MASK-Register.
+;
+BOX_FILL:
+	call	band_flush
+	mov	ax,X1
+	cmp	ax,0
+	jge	nb_1
+	xor	ax,ax
+nb_1:	mov	nb_x1,ax
+	mov	ax,X2
+	cmp	ax,xresmx
+	jle	nb_2
+	mov	ax,xresmx
+nb_2:	mov	nb_x2,ax
+	cmp	ax,nb_x1
+	jge	nb_3
+	ret
+nb_3:	mov	ax,Y1
+	cmp	ax,0
+	jge	nb_4
+	xor	ax,ax
+nb_4:	mov	nb_y,ax
+	mov	ax,Y2
+	cmp	ax,yresmx
+	jle	nb_5
+	mov	ax,yresmx
+nb_5:	mov	nb_y2,ax
+	cmp	ax,nb_y
+	jge	nb_6
+	ret
+nb_6:	mov	ax,nb_y
+	mov	nb_y1,ax
+	mov	ax,patptr
+	mov	nb_pat0,ax
+	call	gc_fuellen		;8er-Muster: der GDC fuellt selbst
+	jc	nb_gc_nein
+	ret
+nb_gc_nein:
+	mov	cx,nb_x1		;Randmasken in GDC-Bitfolge (fuer alle
+	and	cl,15			;Ebenen gleich)
+	mov	ax,0FFFFh
+	shl	ax,cl
+	mov	nb_lm,ax
+	mov	cx,nb_x2
+	and	cl,15
+	mov	ax,0FFFEh
+	shl	ax,cl
+	not	ax
+	mov	nb_rm,ax
+	mov	ax,nb_x1
+	mov	cl,4
+	shr	ax,cl
+	mov	nb_w1,ax
+	mov	ax,nb_x2
+	shr	ax,cl
+	mov	nb_w2,ax
+;
+; Zeilen aussen, Ebenen innen: jede Zeile bekommt sofort ihre endgueltige
+; Farbe (vorher erst die ganze Flaeche gruen, dann rot, dann blau -
+; dreimal sichtbar ueberstrichen, Befund rfka01).
+;
+nb_zeile:
+	mov	nb_eb,0
+nb_ebene:
+if num_planes gt 1
+	mov	bx,nb_eb
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jz	nb_e1
+	jmp	nb_ebw
+nb_e1:	shl	bx,1
+	mov	ax,eb_gdc[bx]
+	mov	nb_basis,ax
+endif
+	mov	cl,byte ptr nb_eb	;Farbbit dieser Ebene
+	mov	ax,FG_BP_1
+	shr	ax,cl
+	and	ax,1
+	mov	nb_fg,al
+	mov	nb_hohl,0
+	cmp	WRT_MODE,0
+	jnz	nb_7
+	cmp	NEXT_PAT,0
+	jnz	nb_7
+	cmp	nb_fg,0
+	jnz	nb_7
+	mov	nb_hohl,1		;Ersetzen mit Farbe 0: alles weiss
+nb_7:	mov	ax,nb_pat0		;Muster dieser Ebene (NEXT_PAT: eigene)
+	mov	nb_pat,ax
+	mov	ax,NEXT_PAT
+	mul	nb_eb
+	add	nb_pat,ax
+	mov	bx,nb_y			;Musterwort
+	and	bx,patmsk
+	shl	bx,1
+	add	bx,nb_pat
+	mov	ax,[bx]
+	cmp	nb_hohl,0
+	jz	nb_z1
+	xor	ax,ax			;HOLLOW
+nb_z1:	call	umdrehen16		;AX: Bit 15 links -> Bit 0 links
+	mov	nb_p,ax
+	mov	ax,nb_y			;Wortadresse der Zeile
+	mov	cx,WORTE_ZEILE
+	mul	cx
+if num_planes gt 1
+	add	ax,nb_basis
+endif
+	mov	nb_adr,ax
+	mov	ax,nb_w1
+	cmp	ax,nb_w2
+	jnz	nb_mehr
+	mov	ax,nb_lm		;nur ein Wort
+	and	ax,nb_rm
+	mov	dx,nb_w1
+	mov	cx,1
+	call	nb_stueck
+	jmps	nb_ebw
+nb_mehr:
+	mov	ax,nb_lm
+	mov	dx,nb_w1
+	mov	cx,1
+	call	nb_stueck
+	mov	cx,nb_w2
+	sub	cx,nb_w1
+	dec	cx
+	jz	nb_rechts
+	mov	ax,0FFFFh
+	mov	dx,nb_w1
+	inc	dx
+	call	nb_stueck
+nb_rechts:
+	mov	ax,nb_rm
+	mov	dx,nb_w2
+	mov	cx,1
+	call	nb_stueck
+nb_ebw:	inc	nb_eb
+	cmp	nb_eb,num_planes
+	jae	nb_naechste
+	jmp	nb_ebene
+nb_naechste:
+	mov	ax,nb_y
+	cmp	ax,nb_y2
+	jge	nb_ende
+	inc	nb_y
+	jmp	nb_zeile
+nb_ende:
+	ret
+;
+; nb_stueck: AX = Randmaske, DX = erstes Wort der Zeile, CX = Worte
+;
+nb_stueck:
+	mov	bx,ax			;BX = Randmaske
+	mov	nb_n,cx
+	mov	nb_wort,dx
+	mov	ax,nb_adr
+	add	ax,dx
+	push	ax
+	mov	al,G_CURS
+	call	gdc_k
+	pop	ax
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	ax,WRT_MODE
+	cmp	ax,0
+	jz	ns_rep
+	mov	dx,nb_p			;Maske = Muster (transp., XOR)
+	cmp	ax,3
+	jnz	ns_1
+	not	dx			;invers: die anderen
+ns_1:	and	bx,dx
+	mov	dl,G_WDATCOM
+	cmp	ax,2
+	jz	ns_2
+	mov	dl,G_WDATSET		;Farbe 0: setzen
+	cmp	nb_fg,0
+	jz	ns_2
+	mov	dl,G_WDATRES2		;Farbe: loeschen
+ns_2:	mov	dh,0FFh			;Daten FFFF
+	jmps	ns_los
+ns_rep:	mov	ax,nb_p
+	not	ax			;Farbe auf Musterbits = 0
+	mov	nb_daten,ax
+	cmp	bx,0FFFFh
+	jnz	ns_rep_teil
+	mov	dl,20h			;volle Maske: WDAT ersetzen
+	mov	dh,0			;Daten aus nb_daten
+	jmps	ns_los
+;
+; Teilmaske: nicht ersetzen - MAME loescht dabei die Bits ausserhalb der
+; Maske (und was echte Hardware tut, wissen wir nicht). Stattdessen die
+; 1-Bits setzen und die 0-Bits loeschen, jeweils mit eigener Maske.
+;
+ns_rep_teil:
+	push	bx
+	and	bx,ax			;BX = Rand und 1-Bits
+	mov	dl,G_WDATSET
+	mov	dh,0FFh
+	call	ns_los
+	pop	bx
+	push	bx
+	mov	ax,nb_adr		;CURS noch einmal (EAD ist weitergelaufen)
+	add	ax,nb_wort
+	push	ax
+	mov	al,G_CURS
+	call	gdc_k
+	pop	ax
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	pop	bx
+	mov	ax,nb_daten
+	not	ax
+	and	bx,ax			;Rand und 0-Bits
+	mov	dl,G_WDATRES2
+	mov	dh,0FFh
+ns_los:	mov	al,G_MASK
+	call	gdc_k
+	mov	al,bl
+	call	gdc_p
+	mov	al,bh
+	call	gdc_p
+	mov	cx,nb_n
+	dec	cx
+	push	dx
+	call	gdc_figs
+	pop	dx
+	mov	al,dl
+	call	gdc_k
+	or	dh,dh
+	jz	ns_d
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	ret
+ns_d:	mov	ax,nb_daten
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	ret
+;
+;----------------------------------------------------------------------
+; gc_fuellen: Flaeche ueber GCHRD - der 7220 fuellt sie selbst aus einem
+; 8 x 8-Muster im Parameter-RAM (Bytes 8-15), je Ebene ein Befehl statt
+; vier Befehle je Zeile und Ebene. Wie NCRs GRAPH (GBOX) und DMVGRAF
+; (gbox, rfka01/dmv_goodies): FIGS 10h|Richtung 2, DC = Zeilen - 1 mit
+; GD-Bit (im Mischbetrieb halbiert es die PITCH von 80 auf eine
+; Grafikzeile; ohne GD zeichnet GCHRD Muell), D = Breite in Punkten.
+; Der 7220 beginnt unten links (CSRW mit Punktadresse) und fuellt die
+; Zeilen nach oben im Zickzack: gerade Zeilen von links, ungerade von
+; rechts, Zeile i aus PRAM 15 - (i and 7). Damit das Muster am Schirm
+; verankert bleibt (Punkt x, y bekommt Bit x and 7 von Musterzeile
+; y and 7), werden die Zeilen vorher gedreht (DMVGRAF qmanker).
+;
+; Nur fuer Muster, die sich waagrecht und senkrecht nach 8 Punkten
+; wiederholen (Vollflaeche, die Raster und Schraffuren von GEM); sonst
+; CF = 1 und der alte Weg zeichnet. Gefuellt wird in Baendern zu
+; GC_ZL Zeilen, je Band alle Ebenen - so wird die Flaeche nicht erst
+; gruen, dann rot, dann blau (Befund rfka01).
+;
+; Schreibmodus je Ebene (rev_vid: im Speicher 0 = Farbe, 1 = weiss;
+; P = Musterbyte dieser Ebene in GDC-Bitfolge):
+;   0 Ersetzen      REPLACE mit not P (HOLLOW: FFh)
+;   1 transparent   P, RESET bei Farbe, SET bei Farbe 0
+;   2 XOR           P, COMPLEMENT
+;   3 invers transp not P, RESET bzw. SET
+;----------------------------------------------------------------------
+GC_ZL		equ	32
+G_GCHRD		equ	68h
+G_PRAM8		equ	78h			;PRAM ab Byte 8
+;
+gc_fuellen:
+	mov	ax,patmsk		;0, 1, 3, 7 oder 15
+	cmp	ax,15
+	ja	gc_nein0
+	mov	bx,ax
+	inc	bx
+	test	ax,bx
+	jnz	gc_nein0
+	mov	gc_eb,0
+gc_pruef:
+	call	gc_muster		;Muster dieser Ebene pruefen und holen
+	jnc	gc_p1
+gc_nein0:
+	stc
+	ret
+gc_p1:
+	cmp	NEXT_PAT,0		;alle Ebenen dasselbe Muster
+	jz	gc_ok
+	inc	gc_eb
+	cmp	gc_eb,num_planes
+	jb	gc_pruef
+gc_ok:
+	mov	ax,nb_x2
+	sub	ax,nb_x1
+	inc	ax
+	mov	gc_w,ax			;Breite in Punkten
+	mov	ax,nb_y1
+	mov	gc_yo,ax
+gc_band:
+	mov	ax,gc_yo		;Band gc_yo .. gc_yu
+	add	ax,GC_ZL-1
+	cmp	ax,nb_y2
+	jle	gc_b1
+	mov	ax,nb_y2
+gc_b1:	mov	gc_yu,ax
+	mov	gc_eb,0
+gc_ebene:
+if num_planes gt 1
+	mov	bx,gc_eb
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jz	gc_e1
+	jmp	gc_ebw			;ECODRIVE: nicht anfassen
+gc_e1:
+endif
+	call	gc_muster		;gc_roh = 8 Zeilen in GDC-Bitfolge
+	call	gc_modus		;gc_mod, gc_roh umgerechnet, ZF: nichts
+	jnz	gc_e2
+	jmp	gc_ebw
+gc_e2:
+	mov	al,gc_mod		;Zeichenmodus: WDAT-Befehl ohne Daten
+	call	gdc_k
+	mov	ax,gc_yu		;CSRW: untere linke Ecke, Punktadresse
+	mov	cx,WORTE_ZEILE
+	mul	cx
+	mov	bx,nb_x1
+	mov	cl,4
+	shr	bx,cl
+	add	ax,bx
+if num_planes gt 1
+	mov	bx,gc_eb
+	shl	bx,1
+	add	ax,eb_gdc[bx]
+endif
+	push	ax
+	mov	al,G_CURS
+	call	gdc_k
+	pop	ax
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	mov	al,byte ptr nb_x1
+	mov	cl,4
+	shl	al,cl			;Punktadresse in Bit 4-7
+	call	gdc_p
+	mov	al,G_PRAM8		;Musterzeilen, verankert
+	call	gdc_k
+	mov	gc_r,0
+gc_zeile:
+	mov	ax,gc_yu		;Schirmzeile yu - r
+	sub	ax,gc_r
+	and	ax,7
+	mov	bx,ax
+	mov	al,gc_roh[bx]
+	mov	cx,nb_x1		;gerade Zeile: um x1 drehen,
+	test	gc_r,1			;ungerade: um x1 + Breite
+	jz	gc_z1
+	add	cx,gc_w
+gc_z1:	and	cl,7
+	ror	al,cl
+	mov	bx,7			;PRAM 15 - r: Byte 7 - r der Folge
+	sub	bx,gc_r
+	mov	gc_mu[bx],al
+	inc	gc_r
+	cmp	gc_r,8
+	jb	gc_zeile
+	xor	bx,bx
+gc_pram:
+	mov	al,gc_mu[bx]
+	call	gdc_p
+	inc	bx
+	cmp	bx,8
+	jb	gc_pram
+	mov	al,G_FIGS
+	call	gdc_k
+	mov	al,12h			;GC, Richtung 2
+	call	gdc_p
+	mov	ax,gc_yu
+	sub	ax,gc_yo		;DC = Zeilen - 1
+	call	gdc_p
+	mov	al,ah
+	and	al,3Fh
+	or	al,40h			;GD
+	call	gdc_p
+	mov	ax,gc_w			;D = Breite
+	call	gdc_p
+	mov	al,ah
+	and	al,3Fh
+	call	gdc_p
+	mov	al,G_GCHRD
+	call	gdc_k
+gc_ebw:	inc	gc_eb
+	cmp	gc_eb,num_planes
+	jae	gc_bw
+	jmp	gc_ebene
+gc_bw:	mov	ax,gc_yu
+	cmp	ax,nb_y2
+	jge	gc_ende
+	inc	ax
+	mov	gc_yo,ax
+	jmp	gc_band
+gc_ende:
+	call	gdc_ruhe		;PRAM 8-15 wieder FFh (wie NCRs GEXIT),
+	mov	al,G_PRAM8		;FIGS ohne GD
+	call	gdc_k
+	mov	cx,8
+gc_ff:	mov	al,0FFh
+	call	gdc_p
+	loop	gc_ff
+	call	figs_null
+	clc
+	ret
+;
+; gc_muster: Muster der Ebene gc_eb nach gc_roh (8 Bytes, Zeile y and 7,
+; Bit 0 = linker Punkt). CF = 1, wenn es sich nicht nach 8 Punkten
+; wiederholt.
+;
+gc_muster:
+	push	si
+	mov	si,nb_pat0
+	mov	ax,NEXT_PAT
+	mul	gc_eb
+	add	si,ax
+	mov	gc_r,0
+gm_zeile:
+	mov	bx,gc_r
+	and	bx,patmsk
+	shl	bx,1
+	mov	ax,[bx+si]
+	cmp	al,ah			;waagrecht 8 Punkte?
+	jnz	gm_nein
+	cmp	patmsk,15		;senkrecht: Zeile r gleich Zeile r + 8
+	jnz	gm_1
+	add	bx,16
+	cmp	ax,[bx+si]
+	jnz	gm_nein
+gm_1:	call	umdrehen16
+	mov	bx,gc_r
+	mov	gc_roh[bx],al
+	inc	gc_r
+	cmp	gc_r,8
+	jb	gm_zeile
+	pop	si
+	clc
+	ret
+gm_nein:
+	pop	si
+	stc
+	ret
+;
+; gc_modus: Zeichenmodus und Musterbytes der Ebene gc_eb nach WRT_MODE
+; und Farbbit. ZF = 1: in dieser Ebene aendert sich nichts.
+;
+gc_modus:
+	mov	cl,byte ptr gc_eb	;Farbbit der Ebene
+	mov	ax,FG_BP_1
+	shr	ax,cl
+	and	al,1
+	mov	gc_fg,al
+	mov	ax,WRT_MODE
+	cmp	ax,0
+	jnz	gmo_t
+	mov	gc_mod,20h		;Ersetzen
+	cmp	NEXT_PAT,0
+	jnz	gmo_nicht
+	cmp	gc_fg,0
+	jnz	gmo_nicht
+	mov	al,0FFh			;HOLLOW: alles weiss
+	call	gmo_alle
+	jmps	gmo_da
+gmo_t:	mov	gc_mod,21h		;XOR
+	cmp	ax,2
+	jz	gmo_test
+	mov	gc_mod,23h		;Farbe 0: setzen
+	cmp	gc_fg,0
+	jz	gmo_tm
+	mov	gc_mod,22h		;Farbe: loeschen
+gmo_tm:	cmp	ax,3
+	jnz	gmo_test
+gmo_nicht:
+	xor	bx,bx			;not P
+gmo_n1:	not	gc_roh[bx]
+	inc	bx
+	cmp	bx,8
+	jb	gmo_n1
+	cmp	gc_mod,20h
+	jz	gmo_da			;Ersetzen schreibt immer
+gmo_test:
+	xor	bx,bx			;nur Nullbytes: nichts zu tun
+	xor	al,al
+gmo_t1:	or	al,gc_roh[bx]
+	inc	bx
+	cmp	bx,8
+	jb	gmo_t1
+	or	al,al
+	ret
+gmo_da:	or	sp,sp			;ZF = 0
+	ret
+gmo_alle:
+	xor	bx,bx
+gmo_a1:	mov	gc_roh[bx],al
+	inc	bx
+	cmp	bx,8
+	jb	gmo_a1
+	ret
+;
+; umdrehen16: AX Bitfolge umdrehen (Bit 15 <-> Bit 0 ...)
+;
+umdrehen16:
+	push	bx
+	mov	bx,offset umkehr
+	xchg	al,ah
+	xlat	umkehr
+	xchg	al,ah
+	xlat	umkehr
+	xchg	al,ah			;Byte 0 umgedreht wird das hohe ...
+	pop	bx
+	ret
+;
+;
+; ABLINE: passt die Linie ins Band, zeichnet die Routine des SDK. Sonst
+; direkt (dl_linie), Punkt fuer Punkt nach demselben Verfahren.
+;
+ABLINE:
+	mov	ax,X1			;senkrecht: immer der 7220 (sl_senk)
+	cmp	ax,X2
+	jnz	abl_0
+	push	bp
+	call	band_flush
+	call	sl_senk
+	mov	LN_MASK,ax
+	pop	bp
+	ret
+abl_0:	mov	ax,Y2
+	sub	ax,Y1
+	jns	abl_1
+	neg	ax
+abl_1:	cmp	ax,BAND_ZEILEN-1
+	jae	abl_lang
+	jmp	ABLINE0
+abl_lang:
+	push	bp
+	call	band_flush
+	call	dl_linie
+	mov	LN_MASK,ax
+	pop	bp
+	ret
+;
+; sl_senk: senkrechte Linie X1,Y1 - X1,Y2 ueber FIGD des 7220 (Stufe 3p).
+; Je Ebene: PRAM 8/9 = Linienmuster (LN_MASK umgedreht: der 7220 nimmt
+; Bit i fuer Punkt i, GEM Bit 15-i), WDAT-Befehl ohne Daten fuer den
+; Modus, CSRW mit Punktadresse, FIGS 08h|Richtung (0 ab, 4 auf),
+; DC = n-1 mit GD (40h), D = -DC, D2 = -2*DC, D1 = 0, FIGD.
+; Modi wie dl_punkt: Ersetzen Farbe -> REPLACE not Q, Farbe 0 -> SET
+; FFFFh; transparent Q RESET/SET; XOR Q COMPLEMENT; invers not Q.
+; tennis fuer XOR ohne LSTLIN. Danach PRAM 8/9 = FFFFh, figs_null.
+; Rueckgabe AX = LN_MASK um n rotiert.
+;
+sl_senk:
+	mov	cx,Y2
+	sub	cx,Y1
+	mov	sl_dir,0		;nach unten
+	jns	sl_1
+	neg	cx
+	mov	sl_dir,4		;nach oben
+sl_1:	mov	ax,cx
+	inc	cx
+	call	tennis
+	mov	sl_n,cx
+	mov	ax,LN_MASK
+	call	umdrehen16
+	mov	sl_pat,ax
+	mov	sl_eb,0
+sl_ebene:
+if num_planes gt 1
+	mov	bx,sl_eb
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jz	sl_eb1
+	jmp	sl_ebw
+sl_eb1:
+endif
+	mov	cl,byte ptr sl_eb
+	mov	ax,FG_BP_1
+	shr	ax,cl
+	and	al,1			;AL = Farbbit dieser Ebene
+	mov	bx,sl_pat
+	mov	dx,WRT_MODE
+	cmp	dx,2
+	jz	sl_xor
+	cmp	dx,0
+	jnz	sl_tr
+	mov	cl,G_WDATSET		;Ersetzen, Farbe 0: setzen
+	mov	bx,0FFFFh
+	or	al,al
+	jz	sl_mod
+	mov	cl,20h			;Ersetzen: REPLACE not Q
+	not	bx
+	jmps	sl_mod
+sl_tr:	cmp	dx,3
+	jnz	sl_tr1
+	not	bx			;invers: not Q
+sl_tr1:	mov	cl,G_WDATSET		;transparent, Farbe 0: setzen
+	or	al,al
+	jz	sl_mod
+	mov	cl,G_WDATRES2		;Farbe: loeschen
+	jmps	sl_mod
+sl_xor:	mov	cl,G_WDATCOM
+sl_mod:	mov	sl_mod_,cl
+	mov	sl_mw,bx
+	mov	al,78h			;PRAM ab 8: Muster
+	call	gdc_k
+	mov	ax,sl_mw
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	mov	al,sl_mod_		;WDAT ohne Daten: Modus
+	call	gdc_k
+	mov	ax,Y1			;CSRW
+	mov	cx,WORTE_ZEILE
+	mul	cx
+	mov	bx,X1
+	mov	cl,4
+	shr	bx,cl
+	add	ax,bx
+if num_planes gt 1
+	mov	bx,sl_eb
+	shl	bx,1
+	add	ax,eb_gdc[bx]
+endif
+	push	ax
+	mov	al,49h
+	call	gdc_k
+	pop	ax
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	mov	al,byte ptr X1
+	mov	cl,4
+	shl	al,cl			;Punktadresse in Bit 4-7
+	call	gdc_p
+	mov	al,4Ch			;FIGS
+	call	gdc_k
+	mov	al,sl_dir
+	or	al,08h			;Linie
+	call	gdc_p
+	mov	ax,sl_n
+	dec	ax			;DC = n-1
+	push	ax
+	call	gdc_p
+	mov	al,ah
+	and	al,3Fh
+	or	al,40h			;GD
+	call	gdc_p
+	pop	ax
+	neg	ax			;D = -DC
+	push	ax
+	call	gdc_p
+	mov	al,ah
+	and	al,3Fh
+	call	gdc_p
+	pop	ax
+	shl	ax,1			;D2 = -2*DC
+	call	gdc_p
+	mov	al,ah
+	and	al,3Fh
+	call	gdc_p
+	xor	al,al			;D1 = 0: bleibt senkrecht
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,6Ch			;FIGD
+	call	gdc_k
+sl_ebw:	inc	sl_eb
+	cmp	sl_eb,num_planes
+	jae	sl_fertig
+	jmp	sl_ebene
+sl_fertig:
+	call	gdc_ruhe
+	mov	al,78h			;PRAM 8/9 = FFFFh
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	mov	al,0FFh
+	call	gdc_p
+	call	figs_null
+	mov	cx,sl_n
+	and	cl,15
+	mov	ax,LN_MASK
+	rol	ax,cl
+	ret
+;
+; dl_linie: Linie X1,Y1 - X2,Y2 direkt in den GDC. Gleiches Verfahren
+; wie do_line (monmmre2): Start am linken Ende, Fehlerterm e1/e2,
+; Linienmuster LN_MASK je Punkt um 1 links rotiert, Schreibmodus
+; WRT_MODE, Farbbit FG_BP_1, beim XOR ohne LSTLIN der letzte Punkt weg
+; (tennis). Rueckgabe AX = rotiertes Muster. Die Punkte eines GDC-Worts
+; werden gesammelt und mit MASK + WDAT setzen/loeschen/umkehren geschrieben.
+;
+dl_linie:
+	mov	cx,X2
+	sub	cx,X1
+	jc	dl_tausch
+	mov	ax,X1
+	mov	dl_x,ax
+	mov	ax,Y1
+	mov	dl_y,ax
+	mov	dx,Y2
+	sub	dx,Y1
+	jmps	dl_r
+dl_tausch:
+	neg	cx
+	mov	ax,X2
+	mov	dl_x,ax
+	mov	ax,Y2
+	mov	dl_y,ax
+	mov	dx,Y1
+	sub	dx,Y2
+dl_r:	mov	dl_yinc,1
+	or	dx,dx
+	jns	dl_r1
+	neg	dx
+	mov	dl_yinc,-1
+dl_r1:	mov	dl_steil,0
+	cmp	cx,dx
+	jae	dl_gem
+	mov	dl_steil,1
+	xchg	cx,dx			;CX = laengere, DX = kuerzere Achse
+dl_gem:	mov	ax,cx
+	inc	cx
+	call	tennis
+	shl	dx,1
+	mov	dl_e1,dx
+	sub	dx,ax
+	mov	dl_eps,dx
+	sub	dx,ax
+	mov	dl_e2,dx
+	mov	dl_n0,cx
+	mov	ax,dl_x
+	mov	dl_x0,ax
+	mov	ax,dl_y
+	mov	dl_y0,ax
+	mov	ax,dl_eps
+	mov	dl_eps0,ax
+	mov	dl_eb,0
+dl_ebene:
+	mov	ax,dl_x0		;fuer jede Ebene von vorn
+	mov	dl_x,ax
+	mov	ax,dl_y0
+	mov	dl_y,ax
+	mov	ax,dl_eps0
+	mov	dl_eps,ax
+	mov	ax,dl_n0
+	mov	dl_n,ax
+	mov	dl_basis,0
+if num_planes gt 1
+	mov	bx,dl_eb
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jz	dl_eb1
+	jmp	dl_ebw
+dl_eb1:	shl	bx,1
+	mov	ax,eb_gdc[bx]
+	mov	dl_basis,ax
+endif
+	mov	cl,byte ptr dl_eb
+	mov	ax,FG_BP_1
+	shr	ax,cl
+	and	ax,1
+	mov	dl_fg,al
+	mov	dl_adr,0FFFFh
+	mov	ax,LN_MASK
+dl_l:	rol	ax,1
+	push	ax
+	sbb	al,al			;AL = FFh: Musterpunkt an
+	call	dl_punkt
+	pop	ax
+	cmp	dl_steil,0
+	jz	dl_flach
+	mov	bx,dl_yinc
+	add	dl_y,bx
+	cmp	dl_eps,0
+	jl	dl_e1d
+	mov	bx,dl_e2
+	add	dl_eps,bx
+	inc	dl_x
+	jmps	dl_w
+dl_flach:
+	inc	dl_x
+	cmp	dl_eps,0
+	jl	dl_e1d
+	mov	bx,dl_e2
+	add	dl_eps,bx
+	mov	bx,dl_yinc
+	add	dl_y,bx
+	jmps	dl_w
+dl_e1d:	mov	bx,dl_e1
+	add	dl_eps,bx
+dl_w:	dec	dl_n
+	jz	dl_w1
+	jmp	dl_l
+dl_w1:	push	ax
+	call	dl_aus
+	pop	ax
+dl_ebw:	inc	dl_eb
+	cmp	dl_eb,num_planes
+	jae	dl_fertig
+	jmp	dl_ebene
+dl_fertig:
+	ret
+;
+; dl_punkt: AL = FFh Musterpunkt an, 0 aus; dl_x, dl_y
+;
+dl_punkt:
+	mov	dl_an,al
+	mov	ax,dl_y
+	cmp	ax,yresmx		;ausserhalb: nichts (die Linie ist
+	ja	dp_raus			;schon beschnitten, nur zur Sicherheit)
+	mov	cx,WORTE_ZEILE
+	mul	cx
+	mov	bx,dl_x
+	cmp	bx,xresmx
+	ja	dp_raus
+	mov	cl,4
+	shr	bx,cl
+	add	ax,bx			;AX = Wortadresse
+	add	ax,dl_basis
+	cmp	ax,dl_adr
+	jz	dp_1
+	push	ax
+	call	dl_aus
+	pop	ax
+	mov	dl_adr,ax
+dp_1:	mov	cx,dl_x
+	and	cl,15
+	mov	bx,1
+	shl	bx,cl			;BX = Bit im GDC-Wort (Bit 0 links)
+	mov	al,dl_an
+	mov	ah,dl_fg
+	mov	cx,WRT_MODE
+	cmp	cx,0
+	jz	dp_rep
+	cmp	cx,1
+	jz	dp_oder
+	cmp	cx,2
+	jz	dp_xor
+dp_not:	or	al,al			;inverse transparent: nur aus-Punkte
+	jnz	dp_raus
+	jmps	dp_farbe
+dp_oder:
+	or	al,al			;transparent: nur an-Punkte
+	jz	dp_raus
+dp_farbe:
+	or	ah,ah			;Farbe 0 (weiss) -> Bit setzen
+	jz	dp_set
+	jmps	dp_clr
+dp_rep:	or	al,al
+	jz	dp_set			;aus-Punkt: Hintergrund
+	jmps	dp_farbe
+dp_xor:	or	al,al
+	jz	dp_raus
+	or	dl_mx,bx
+	ret
+dp_set:	or	dl_ms,bx
+	ret
+dp_clr:	or	dl_mc,bx
+dp_raus:
+	ret
+;
+; dl_aus: gesammeltes Wort schreiben
+;
+dl_aus:	cmp	dl_adr,0FFFFh
+	jz	da_raus
+	mov	bx,dl_ms
+	mov	al,G_WDATSET
+	call	dl_wort
+	mov	bx,dl_mc
+	mov	al,G_WDATRES2
+	call	dl_wort
+	mov	bx,dl_mx
+	mov	al,G_WDATCOM
+	call	dl_wort
+	mov	dl_ms,0
+	mov	dl_mc,0
+	mov	dl_mx,0
+	mov	dl_adr,0FFFFh
+da_raus:
+	ret
+;
+; dl_wort: BX = Maske (0: nichts), AL = WDAT-Kommando, Adresse dl_adr
+;
+dl_wort:
+	or	bx,bx
+	jz	dw_raus
+	push	ax
+	mov	al,G_CURS
+	call	gdc_k
+	mov	ax,dl_adr
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,bl
+	call	gdc_p
+	mov	al,bh
+	call	gdc_p
+	pop	ax
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+dw_raus:
+	ret
+;
+; CLEARMEM direkt: gruene Ebene ganz setzen (weiss), Band verwerfen
+;
+dclear:
+	mov	band_aktiv,0
+	push	bx
+	push	cx
+	mov	pc_anz,0
+	xor	bx,bx
+	call	ebene_fuellen
+if num_planes gt 1
+	test	eco_ebenen,2
+	jnz	dc_1
+	mov	bx,4000h
+	call	ebene_fuellen
+dc_1:	test	eco_ebenen,4
+	jnz	dc_2
+	mov	bx,8000h
+	call	ebene_fuellen
+dc_2:
+endif
+	call	gdc_ruhe
+	pop	cx
+	pop	bx
+	ret
+;
+ebene_fuellen:				;BX = Wortadresse der Ebene
+	mov	al,G_CURS
+	call	gdc_k
+	mov	al,bl
+	call	gdc_p
+	mov	al,bh
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	mov	cx,3FFFh
+	call	gdc_figs
+	mov	al,G_WDATSET
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	ret
+;
+; COPY_RFM: Kopieren mit dem Bildschirm als Quelle oder Ziel, in Streifen
+; zu hoechstens BAND_ZEILEN Zeilen. Speicher -> Schirm und Schirm ->
+; Speicher: der Schirmstreifen kommt ins Band. Schirm -> Schirm: jeder
+; Streifen geht ueber einen Zwischenpuffer (cp_form), Reihenfolge je nach
+; Richtung wie bei memmove. Die Routine des SDK (COPY_RFM0) ruft kein
+; touch mehr (bau_d.sh).
+;
+COPY_RFM:
+	push	bp
+	push	es
+	les	bx,dword ptr CONTRL+14	;Quelle 0:0 = Schirm
+	mov	ax,es:[bx]
+	or	ax,es:2[bx]
+	mov	cp_sscr,ax		;0 = Schirm
+	les	bx,dword ptr CONTRL+18
+	mov	ax,es:[bx]
+	or	ax,es:2[bx]
+	mov	cp_dscr,ax
+	pop	es
+	cmp	cp_sscr,0
+	jz	cp_1
+	cmp	cp_dscr,0
+	jz	cp_1
+	pop	bp
+	jmp	COPY_RFM0		;Speicher -> Speicher
+cp_1:	call	band_flush
+	mov	si,offset PTSIN		;sichern
+	mov	di,offset cp_pts
+	mov	cx,8
+cp_s1:	mov	ax,[si]
+	mov	cs:[di],ax
+	add	si,2
+	add	di,2
+	loop	cp_s1
+	mov	ax,word ptr INTIN
+	mov	cp_modus,ax
+	mov	ax,COPYTRAN
+	mov	cp_tran,ax
+	mov	ax,word ptr CONTRL+14
+	mov	cp_ctl,ax
+	mov	ax,word ptr CONTRL+16
+	mov	cp_ctl+2,ax
+	mov	ax,word ptr CONTRL+18
+	mov	cp_ctl+4,ax
+	mov	ax,word ptr CONTRL+20
+	mov	cp_ctl+6,ax
+	mov	ax,cp_pts+6		;Hoehe
+	sub	ax,cp_pts+2
+	inc	ax
+	jg	cp_2
+	jmp	cp_ende
+cp_2:	mov	cp_h,ax
+	cmp	cp_sscr,0
+	jnz	cp_einfach
+	cmp	cp_dscr,0
+	jnz	cp_einfach
+	jmp	cp_ss
+;
+; einfach: eine Seite Schirm
+;
+cp_einfach:
+	mov	cp_off,0
+cp_e_l:	mov	ax,cp_h
+	sub	ax,cp_off
+	cmp	ax,BAND_ZEILEN
+	jbe	cp_e1
+	mov	ax,BAND_ZEILEN
+cp_e1:	mov	cp_k,ax
+	call	cp_pts_setzen		;PTSIN fuer den Streifen
+	cmp	cp_dscr,0
+	jnz	cp_e2
+	mov	ax,word ptr PTSIN+8		;Ziel ist der Schirm
+	mov	bx,word ptr PTSIN+10
+	mov	cx,word ptr PTSIN+12
+	mov	dx,word ptr PTSIN+14
+	jmps	cp_e3
+cp_e2:	mov	ax,word ptr PTSIN		;Quelle ist der Schirm
+	mov	bx,word ptr PTSIN+2
+	mov	cx,word ptr PTSIN+4
+	mov	dx,word ptr PTSIN+6
+cp_e3:	call	cp_band
+	mov	ax,cp_modus		;rastop ueberschreibt INTIN[0] beim
+	mov	word ptr INTIN,ax	;transparenten Kopieren (vrt_cpyfm):
+	mov	ax,cp_tran		;fuer jeden Streifen neu setzen
+	mov	COPYTRAN,ax
+	call	COPY_RFM0
+	call	band_flush
+	mov	ax,cp_k
+	add	cp_off,ax
+	mov	ax,cp_off
+	cmp	ax,cp_h
+	jb	cp_e_l
+	jmp	cp_ende
+;
+; Schirm -> Schirm ueber cp_form
+;
+cp_ss:	mov	ax,cp_pts+10		;Ziel tiefer als Quelle: von unten
+	cmp	ax,cp_pts+2
+	jle	cp_ss_oben
+	mov	ax,cp_h
+	mov	cp_off,ax
+cp_ss_u:
+	mov	ax,cp_off
+	cmp	ax,BAND_ZEILEN
+	jbe	cp_su1
+	mov	ax,BAND_ZEILEN
+cp_su1:	mov	cp_k,ax
+	sub	cp_off,ax
+	call	cp_ss_streifen
+	cmp	cp_off,0
+	jnz	cp_ss_u
+	jmp	cp_ende
+cp_ss_oben:
+	mov	cp_off,0
+cp_ss_o:
+	mov	ax,cp_h
+	sub	ax,cp_off
+	cmp	ax,BAND_ZEILEN
+	jbe	cp_so1
+	mov	ax,BAND_ZEILEN
+cp_so1:	mov	cp_k,ax
+	call	cp_ss_streifen
+	mov	ax,cp_k
+	add	cp_off,ax
+	mov	ax,cp_off
+	cmp	ax,cp_h
+	jb	cp_ss_o
+	jmp	cp_ende
+;
+cp_ss_streifen:
+	call	cp_pts_setzen
+	mov	ax,word ptr PTSIN+4		;Breite - 1
+	sub	ax,word ptr PTSIN
+	mov	cp_w1,ax
+	mov	ax,word ptr PTSIN+8		;Ziel merken
+	mov	cp_z,ax
+	mov	ax,word ptr PTSIN+10
+	mov	cp_z+2,ax
+	mov	ax,word ptr PTSIN+12
+	mov	cp_z+4,ax
+	mov	ax,word ptr PTSIN+14
+	mov	cp_z+6,ax
+	mov	word ptr PTSIN+8,0		;1. Schirm -> cp_form (0,0)
+	mov	word ptr PTSIN+10,0
+	mov	ax,cp_w1
+	mov	word ptr PTSIN+12,ax
+	mov	ax,cp_k
+	dec	ax
+	mov	word ptr PTSIN+14,ax
+	mov	word ptr CONTRL+18,offset cp_mfdb
+	mov	word ptr CONTRL+20,cs
+	mov	word ptr INTIN,3
+	mov	COPYTRAN,0
+	mov	ax,word ptr PTSIN
+	mov	bx,word ptr PTSIN+2
+	mov	cx,word ptr PTSIN+4
+	mov	dx,word ptr PTSIN+6
+	call	cp_band
+	call	COPY_RFM0
+	mov	band_aktiv,0		;nur gelesen: nicht zurueckschreiben
+	mov	word ptr PTSIN,0			;2. cp_form -> Schirm
+	mov	word ptr PTSIN+2,0
+	mov	ax,cp_w1
+	mov	word ptr PTSIN+4,ax
+	mov	ax,cp_k
+	dec	ax
+	mov	word ptr PTSIN+6,ax
+	mov	ax,cp_z
+	mov	word ptr PTSIN+8,ax
+	mov	ax,cp_z+2
+	mov	word ptr PTSIN+10,ax
+	mov	ax,cp_z+4
+	mov	word ptr PTSIN+12,ax
+	mov	ax,cp_z+6
+	mov	word ptr PTSIN+14,ax
+	mov	word ptr CONTRL+14,offset cp_mfdb
+	mov	word ptr CONTRL+16,cs
+	mov	ax,cp_ctl+4
+	mov	word ptr CONTRL+18,ax
+	mov	ax,cp_ctl+6
+	mov	word ptr CONTRL+20,ax
+	mov	ax,cp_modus
+	mov	word ptr INTIN,ax
+	mov	ax,cp_tran
+	mov	COPYTRAN,ax
+	mov	ax,word ptr PTSIN+8
+	mov	bx,word ptr PTSIN+10
+	mov	cx,word ptr PTSIN+12
+	mov	dx,word ptr PTSIN+14
+	call	cp_band
+	call	COPY_RFM0
+	call	band_flush
+	mov	ax,cp_ctl		;Quelle wieder herstellen
+	mov	word ptr CONTRL+14,ax
+	mov	ax,cp_ctl+2
+	mov	word ptr CONTRL+16,ax
+	ret
+;
+; cp_pts_setzen: word ptr PTSIN = gesicherte Rechtecke, Zeilen cp_off .. +cp_k-1
+;
+cp_pts_setzen:
+	mov	ax,cp_pts
+	mov	word ptr PTSIN,ax
+	mov	ax,cp_pts+4
+	mov	word ptr PTSIN+4,ax
+	mov	ax,cp_pts+8
+	mov	word ptr PTSIN+8,ax
+	mov	ax,cp_pts+12
+	mov	word ptr PTSIN+12,ax
+	mov	ax,cp_pts+2
+	add	ax,cp_off
+	mov	word ptr PTSIN+2,ax
+	add	ax,cp_k
+	dec	ax
+	mov	word ptr PTSIN+6,ax
+	mov	ax,cp_pts+10
+	add	ax,cp_off
+	mov	word ptr PTSIN+10,ax
+	add	ax,cp_k
+	dec	ax
+	mov	word ptr PTSIN+14,ax
+	ret
+;
+; cp_band: AX x1, BX y1, CX x2, DX y2 beschneiden und ins Band
+;
+cp_band:
+	cmp	ax,0
+	jge	cb_1
+	xor	ax,ax
+cb_1:	cmp	bx,0
+	jge	cb_2
+	xor	bx,bx
+cb_2:	cmp	cx,xresmx
+	jle	cb_3
+	mov	cx,xresmx
+cb_3:	cmp	dx,yresmx
+	jle	cb_4
+	mov	dx,yresmx
+cb_4:	cmp	ax,cx
+	jg	cb_raus
+	cmp	bx,dx
+	jg	cb_raus
+	jmp	band_setzen
+cb_raus:
+	ret
+;
+; txt_band: Text (opttxt1, bau_d.sh): AX x1, BX y1, CX x2, DX y2
+;
+txt_band:
+	jmp	cp_band
+;
+; d_gtext_dmv: v_gtext ueber die Sprungtabelle (Stufe 3t). Text hoeher
+; als das Band wurde von der Notbremse in band_setzen abgeschnitten.
+; Hoehe geschaetzt aus f_i_top + fi_botto + 1 (vergroessert x2, +8;
+; gedreht 800). Bis BAND_ZEILEN: D_GTEXT wie bisher. Darueber D_GTEXT je
+; Streifen zu BAND_ZEILEN Zeilen mit eingeschraenktem Clip; CONTRL[0..6]
+; und PTSIN[0..1] werden je Streifen zurueckgesetzt.
+;
+d_gtext_dmv:
+	mov	ax,f_i_top
+	add	ax,fi_botto
+	inc	ax
+	cmp	T_SCLSTS,0
+	jz	dg_1
+	shl	ax,1
+dg_1:	add	ax,8
+	cmp	ROT_CASE,0
+	jz	dg_2
+	mov	ax,800
+dg_2:	cmp	ax,BAND_ZEILEN
+	ja	gt_hoch
+	jmp	d_gtext
+gt_hoch:
+	mov	gt_h,ax
+	mov	ax,CLIP			;Clip merken
+	mov	gt_clip,ax
+	mov	ax,XMN_CLIP
+	mov	gt_clip+2,ax
+	mov	ax,YMN_CLIP
+	mov	gt_clip+4,ax
+	mov	ax,XMX_CLIP
+	mov	gt_clip+6,ax
+	mov	ax,YMX_CLIP
+	mov	gt_clip+8,ax
+	cmp	CLIP,0
+	jnz	gt_3
+	mov	XMN_CLIP,0		;ohne Clip: ganzer Schirm
+	mov	YMN_CLIP,0
+	mov	ax,xresmx
+	mov	XMX_CLIP,ax
+	mov	ax,yresmx
+	mov	YMX_CLIP,ax
+	mov	CLIP,1
+gt_3:	mov	si,offset CONTRL
+	mov	di,offset gt_ctl
+	mov	cx,7
+gt_s1:	mov	ax,[si]
+	mov	cs:[di],ax
+	add	si,2
+	add	di,2
+	loop	gt_s1
+	mov	ax,word ptr PTSIN
+	mov	gt_pts,ax
+	mov	ax,word ptr PTSIN+2
+	mov	gt_pts+2,ax
+	mov	ax,word ptr PTSIN+2		;Bereich: Grundlinie -/+ Hoehe
+	sub	ax,gt_h
+	cmp	ax,YMN_CLIP
+	jge	gt_4
+	mov	ax,YMN_CLIP
+gt_4:	mov	gt_y,ax
+	mov	ax,word ptr PTSIN+2
+	add	ax,gt_h
+	cmp	ax,YMX_CLIP
+	jle	gt_5
+	mov	ax,YMX_CLIP
+gt_5:	mov	gt_ye,ax
+gt_streifen:
+	mov	ax,gt_y
+	cmp	ax,gt_ye
+	jg	gt_ende
+	mov	YMN_CLIP,ax
+	add	ax,BAND_ZEILEN-1
+	cmp	ax,gt_ye
+	jle	gt_6
+	mov	ax,gt_ye
+gt_6:	mov	YMX_CLIP,ax
+	inc	ax
+	mov	gt_y,ax
+	mov	si,offset gt_ctl
+	mov	di,offset CONTRL
+	mov	cx,7
+gt_s2:	mov	ax,cs:[si]
+	mov	[di],ax
+	add	si,2
+	add	di,2
+	loop	gt_s2
+	mov	ax,gt_pts
+	mov	word ptr PTSIN,ax
+	mov	ax,gt_pts+2
+	mov	word ptr PTSIN+2,ax
+	call	d_gtext
+	jmp	gt_streifen
+gt_ende:
+	mov	ax,gt_clip		;Clip zurueck
+	mov	CLIP,ax
+	mov	ax,gt_clip+2
+	mov	XMN_CLIP,ax
+	mov	ax,gt_clip+4
+	mov	YMN_CLIP,ax
+	mov	ax,gt_clip+6
+	mov	XMX_CLIP,ax
+	mov	ax,gt_clip+8
+	mov	YMX_CLIP,ax
+	ret
+;
+cp_ende:
+	mov	si,offset PTSIN		;alles wie vorher
+	mov	di,offset cp_pts
+	mov	cx,8
+cp_r1:	mov	ax,cs:[di]
+	mov	[si],ax
+	add	si,2
+	add	di,2
+	loop	cp_r1
+	mov	ax,cp_modus
+	mov	word ptr INTIN,ax
+	mov	ax,cp_tran
+	mov	COPYTRAN,ax
+	mov	ax,cp_ctl
+	mov	word ptr CONTRL+14,ax
+	mov	ax,cp_ctl+2
+	mov	word ptr CONTRL+16,ax
+	mov	ax,cp_ctl+4
+	mov	word ptr CONTRL+18,ax
+	mov	ax,cp_ctl+6
+	mov	word ptr CONTRL+20,ax
+	pop	bp
+	ret
+;
+cp_sscr		dw	0
+cp_dscr		dw	0
+cp_pts		rw	8
+cp_z		rw	4
+cp_ctl		rw	4
+cp_modus	dw	0
+cp_tran		dw	0
+cp_h		dw	0
+cp_off		dw	0
+cp_k		dw	0
+cp_w1		dw	0
+cp_mfdb		dw	0		;Adresse (Segment wird eingesetzt)
+cp_mfdb_seg	dw	0
+		dw	640		;Breite in Punkten
+		dw	BAND_ZEILEN	;Hoehe
+		dw	40		;Worte je Zeile
+		dw	0		;Geraeteformat
+		dw	num_planes
+		dw	0, 0, 0
+gt_h		dw	0
+gt_y		dw	0
+gt_ye		dw	0
+gt_clip		rw	5
+gt_ctl		rw	7
+gt_pts		rw	2
+;
+; Daten (Codesegment)
+;
+band_seg	dw	0
+band_aktiv	db	0
+band_rand	db	0
+band_x1		dw	0
+band_y1		dw	0
+band_x2		dw	0
+band_y2		dw	0
+bl_nw		dw	0
+bl_zl		dw	0
+bl_gdc		dw	0
+bl_gdc0		dw	0
+bl_di0		dw	0
+bl_zl0		dw	0
+bl_eb		dw	0
+nb_x1		dw	0
+nb_y1		dw	0
+nb_pat		dw	0
+nb_pat0		dw	0
+nb_eb		dw	0
+nb_basis	dw	0
+nb_x2		dw	0
+nb_y		dw	0
+nb_y2		dw	0
+nb_w1		dw	0
+nb_w2		dw	0
+nb_lm		dw	0
+nb_rm		dw	0
+nb_p		dw	0
+nb_adr		dw	0
+nb_n		dw	0
+nb_daten	dw	0
+nb_wort		dw	0
+nb_fg		db	0
+nb_hohl		db	0
+gc_eb		dw	0
+sl_eb		dw	0
+sl_n		dw	0
+sl_pat		dw	0
+sl_mw		dw	0
+sl_dir		db	0
+sl_mod_		db	0
+gc_w		dw	0
+gc_yo		dw	0
+gc_yu		dw	0
+gc_r		dw	0
+gc_fg		db	0
+gc_mod		db	0
+gc_roh		db	0,0,0,0,0,0,0,0
+gc_mu		db	0,0,0,0,0,0,0,0
+dl_x		dw	0
+dl_x0		dw	0
+dl_y0		dw	0
+dl_eps0		dw	0
+dl_n0		dw	0
+dl_eb		dw	0
+dl_basis	dw	0
+dl_y		dw	0
+dl_yinc		dw	0
+dl_steil	db	0
+dl_e1		dw	0
+dl_e2		dw	0
+dl_eps		dw	0
+dl_n		dw	0
+dl_fg		db	0
+dl_an		db	0
+dl_adr		dw	0
+dl_ms		dw	0
+dl_mc		dw	0
+dl_mx		dw	0
+;
+; mov_cur aus dem Interrupt (AES drawrat im Zeittakt der K806): nicht
+; zeichnen - der GDC koennte mitten in einem Auftrag stehen und das Band
+; gehoert gerade einer anderen Routine -, sondern merken; update_screen
+; zeichnet nach.
+;
+dz_x		dw	0
+dz_y		dw	0
+dz_neu		db	0
+im_isr_cs	db	0

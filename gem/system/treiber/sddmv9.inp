@@ -1,0 +1,18 @@
+sddmv9.vga= muentry, dmv_zyxg,
+jmptbl,
+monobjy,
+monout,
+copttext,
+isin,
+dummy,
+dmv_drv,
+dmpttxt1,
+dmpttxt2,
+dmptdraw,
+dmvmblit,
+dmvblit,
+dmvpat,
+enddseg,
+dmvcp,
+dmvfont[nop]
+

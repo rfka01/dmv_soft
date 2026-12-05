@@ -1,0 +1,293 @@
+;
+; DMVUPD.A86 - beruehrte Rechtecke fuer den DMV-Treiber.
+;
+; Statt eines einzigen Rechtecks (update.a86 des BBC-Treibers) eine
+; kleine Liste. Ein neues Rechteck wird mit dem Eintrag vereinigt, bei
+; dem die Vereinigung am wenigsten unnoetige Flaeche dazunimmt; ist das
+; zu viel und noch Platz, kommt es als eigener Eintrag dazu. So kosten
+; die vier Kanten eines XOR-Rahmens nur ihre Kanten, nicht die ganze
+; Flaeche dazwischen, und zweimal derselbe Rahmen (loeschen und neu
+; zeichnen) faellt in dieselben Eintraege.
+;
+; Flaechen in GDC-Worten mal Zeilen (hoechstens 40 * 400 = 16000).
+; Die Liste liegt im Codesegment (siehe unten) und wird auch aus dem
+; Interrupt beruehrt (Zeiger der K806 im Zeittakt), deshalb alles
+; unter CLI.
+;
+; RL_MAX, RL_LEN stehen oben in dmv_drv.a86.
+RL_ZUSCHLAG	equ	64		;so viel unnoetige Flaeche ist billiger
+					;als eine eigene Uebertragung
+	cseg
+	public	touch_x1y1, touch
+
+touch_x1y1:
+	push	ax
+	push	dx
+	push	bp
+	mov	bp, sp
+	push	Y2
+	push	X2
+	push	Y1
+	push	X1
+	call	touch
+	mov	sp, bp
+	pop	bp
+	pop	dx
+	pop	ax
+	ret
+;
+; touch: x1, y1, x2, y2 auf dem Stapel. Veraendert AX, DX.
+;
+touch:	push	bp
+	mov	bp, sp
+	mov	ax, 4[bp]	;First X
+	mov	dx, 8[bp]	;Second X
+	cmp	ax, dx
+	jl	touch1
+	mov	4[bp], dx
+	mov	8[bp], ax	;Swap them so the low X is on the left
+touch1:	mov	ax, 6[bp]	;First Y
+	mov	dx, 10[bp]	;Second Y
+	cmp	ax, dx
+	jl	touch2
+	mov	6[bp], dx
+	mov	10[bp], ax	;Swap them
+touch2:
+if direkt
+	jmp	touch_direkt
+endif
+	push	bx
+	push	cx
+	push	di
+	push	ds
+	push	cs			;die Liste liegt im Codesegment
+	pop	ds
+	pushf
+	cli
+	mov	ax, 4[bp]	;auf den Schirm beschneiden
+	cmp	ax, 0
+	jge	tc_1
+	xor	ax, ax
+tc_1:	mov	n_l, ax
+	mov	ax, 6[bp]
+	cmp	ax, 0
+	jge	tc_2
+	xor	ax, ax
+tc_2:	mov	n_t, ax
+	mov	ax, 8[bp]
+	cmp	ax, xresmx
+	jle	tc_3
+	mov	ax, xresmx
+tc_3:	mov	n_r, ax
+	mov	ax, 10[bp]
+	cmp	ax, yresmx
+	jle	tc_4
+	mov	ax, yresmx
+tc_4:	mov	n_b, ax
+	mov	ax, n_l
+	cmp	ax, n_r
+	jg	tc_leer
+	mov	ax, n_t
+	cmp	ax, n_b
+	jle	tc_gut
+tc_leer:
+	jmp	tc_raus
+tc_gut:
+	mov	ax, n_l		;Flaeche des neuen Rechtecks
+	mov	u_l, ax
+	mov	ax, n_t
+	mov	u_t, ax
+	mov	ax, n_r
+	mov	u_r, ax
+	mov	ax, n_b
+	mov	u_b, ax
+	call	rl_flaeche
+	mov	n_fl, ax
+	mov	rl_best, 7FFFh
+	mov	bx, offset rl_tab
+	mov	di, rl_anz
+	or	di, di
+	jz	tc_neu
+tc_such:
+	call	rl_vereinigung	;U = neu + Eintrag [BX]
+	call	rl_flaeche
+	sub	ax, 8[bx]	;Zuwachs = U - Eintrag - neu
+	sub	ax, n_fl
+	cmp	ax, rl_best
+	jge	tc_s1
+	mov	rl_best, ax
+	mov	rl_bestp, bx
+tc_s1:	add	bx, RL_LEN
+	dec	di
+	jnz	tc_such
+	cmp	rl_best, RL_ZUSCHLAG
+	jle	tc_vereinen
+	cmp	rl_anz, RL_MAX
+	jb	tc_neu
+tc_vereinen:
+	mov	bx, rl_bestp
+	call	rl_vereinigung
+	call	rl_flaeche
+	mov	8[bx], ax
+	mov	ax, u_l
+	mov	0[bx], ax
+	mov	ax, u_t
+	mov	2[bx], ax
+	mov	ax, u_r
+	mov	4[bx], ax
+	mov	ax, u_b
+	mov	6[bx], ax
+	jmps	tc_raus
+tc_neu:	mov	ax, rl_anz	;BX zeigt schon hinter den letzten Eintrag
+	inc	ax
+	mov	rl_anz, ax
+	mov	ax, n_l
+	mov	0[bx], ax
+	mov	ax, n_t
+	mov	2[bx], ax
+	mov	ax, n_r
+	mov	4[bx], ax
+	mov	ax, n_b
+	mov	6[bx], ax
+	mov	ax, n_fl
+	mov	8[bx], ax
+tc_raus:
+	popf
+	pop	ds
+	pop	di
+	pop	cx
+	pop	bx
+	pop	bp
+	ret
+if direkt
+;
+; touch_direkt: das Rechteck 4[bp]..10[bp] ins Band holen (dmv direkt).
+; Liegt es schon ganz im Band (gleiche Worte, gleiche Zeilen), nichts.
+;
+touch_direkt:
+	push	bx
+	push	cx
+	push	ds
+	push	cs
+	pop	ds
+	mov	ax, 4[bp]	;beschneiden
+	cmp	ax, 0
+	jge	td_1
+	xor	ax, ax
+td_1:	mov	bx, 6[bp]
+	cmp	bx, 0
+	jge	td_2
+	xor	bx, bx
+td_2:	mov	cx, 8[bp]
+	cmp	cx, xresmx
+	jle	td_3
+	mov	cx, xresmx
+td_3:	mov	dx, 10[bp]
+	cmp	dx, yresmx
+	jle	td_4
+	mov	dx, yresmx
+td_4:	cmp	ax, cx
+	jg	td_raus
+	cmp	bx, dx
+	jg	td_raus
+	cmp	band_aktiv, 0
+	jz	td_neu
+	cmp	bx, band_y1
+	jl	td_neu
+	cmp	dx, band_y2
+	jg	td_neu
+	push	ax
+	push	cx
+	mov	cl, 4
+	shr	ax, cl
+	push	ax
+	mov	ax, band_x1
+	shr	ax, cl
+	pop	cx
+	cmp	cx, ax		;erstes Wort >= Band?
+	pop	cx
+	pop	ax
+	jl	td_neu
+	push	ax
+	push	cx
+	mov	ax, cx
+	mov	cl, 4
+	shr	ax, cl
+	push	ax
+	mov	ax, band_x2
+	shr	ax, cl
+	pop	cx
+	cmp	cx, ax		;letztes Wort <= Band?
+	pop	cx
+	pop	ax
+	jg	td_neu
+	jmps	td_raus
+td_neu:	call	band_setzen
+td_raus:
+	pop	ds
+	pop	cx
+	pop	bx
+	pop	bp
+	ret
+endif
+;
+; rl_vereinigung: u_* = Vereinigung von n_* und dem Eintrag [BX]
+;
+rl_vereinigung:
+	mov	ax, n_l
+	cmp	ax, 0[bx]
+	jle	rv_1
+	mov	ax, 0[bx]
+rv_1:	mov	u_l, ax
+	mov	ax, n_t
+	cmp	ax, 2[bx]
+	jle	rv_2
+	mov	ax, 2[bx]
+rv_2:	mov	u_t, ax
+	mov	ax, n_r
+	cmp	ax, 4[bx]
+	jge	rv_3
+	mov	ax, 4[bx]
+rv_3:	mov	u_r, ax
+	mov	ax, n_b
+	cmp	ax, 6[bx]
+	jge	rv_4
+	mov	ax, 6[bx]
+rv_4:	mov	u_b, ax
+	ret
+;
+; rl_flaeche: AX = Worte * Zeilen von u_*. Veraendert CX, DX.
+;
+rl_flaeche:
+	mov	ax, u_r
+	mov	cl, 4
+	shr	ax, cl
+	mov	dx, u_l
+	shr	dx, cl
+	sub	ax, dx
+	inc	ax
+	mov	cx, u_b
+	sub	cx, u_t
+	inc	cx
+	mul	cx
+	ret
+
+;
+; Im Codesegment: GEMVDI ruft den Treiber je nach Arbeitsstation mit
+; verschiedenen Datensegmenten auf (AX beim Eintritt), der Schirm ist
+; aber nur einmal da. RASM86 setzt den CS-Vorsatz selbst.
+;
+	public	rl_anz, rl_tab
+rl_anz		dw	0		;Eintraege in der Liste
+rl_tab		rw	RL_MAX * RL_LEN / 2
+rl_best		dw	0
+rl_bestp	dw	0
+n_l		dw	0		;neues Rechteck
+n_t		dw	0
+n_r		dw	0
+n_b		dw	0
+n_fl		dw	0
+u_l		dw	0		;Vereinigung
+u_t		dw	0
+u_r		dw	0
+u_b		dw	0

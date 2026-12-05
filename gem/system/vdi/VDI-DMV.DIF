@@ -1,0 +1,24 @@
+GEMVDI.EXE fuer die DMV: Schriftspeicher bei mehr als 512 KB frei.
+Der Lader verglich die Zahl freier Paragraphen mit Vorzeichen (jge/jle);
+ab 32768 Paragraphen (512 KB) frei galt sie als negativ, GEMVDI nahm nur
+FONT_MIN (100 Paragraphen) und lud keine Schrift. GEMVDI.EXE wird jetzt aus der GEM-3-VDI-Quelle (OpenGEM-SDK) mit
+RASM86/LINK86 gebaut; unveraendert gebaut ist es bytegleich mit dem
+FreeGEM-GEMVDI.EXE.
+
+--- VDI/FONTS.A86 (GEM 3 VDI, OpenGEM-7-SDK)
++++ VDI/FONTS.A86 (DMV)
+@@ -141,11 +141,10 @@
+ lf_calc_allocate:
+ 		pop	ds			; restore ds
+ 		sub	bx, cx			; subtract off free amount
+-		cmp	bx, FONT_MIN		; see if at least MIN
+-		jge	lf_minok		; if not then
+-		mov	bx, FONT_MIN		; go for min
++		jnc	lf_minok		; DMV: unsigned - more than 512 KB
++		xor	bx, bx			; free is no longer negative
+ lf_minok:	cmp	bx, ax			; compare to max
+-		jle	lf_real_allocate	; this much is right
++		jbe	lf_real_allocate	; this much is right
+ 		mov	bx, ax			; max is right
+ lf_real_allocate:
+ 		mov	ax, 256*ALLOCATE

@@ -1,0 +1,1125 @@
+eject
+;
+; DMVMOUSE.A86 - Mausteil des DMV-Treibers: Maus K806 und Tastaturmaus.
+; Rahmen nach bbcmouse.a86 aus dem FreeGEM-SDK (GPL).
+;
+; K806 (docs/DMV-Zielhardware.md, Abschnitt 6; MAME bus/dmv/k806.cpp):
+;   Port+0 Daten/Parameter, Port+1 Status/Befehl. Status Bit 0 OBF,
+;   Bit 1 IBF, Bit 6 INT steht an. Befehl 09 = relative Position (5 Byte:
+;   X lo/hi, Y lo/hi, Schalter), 03 = INT quittieren, 07 = Interrupt bei
+;   Bewegung und Schaltern, 02 = Interrupts aus. Y zaehlt nach OBEN.
+;   Die Leitung bleibt gezogen bis Befehl 03; am flankengesteuerten 8259
+;   gibt es ohne Quittung genau einen Interrupt. Ein Befehl mitten in der
+;   Ausgabe der fuenf Bytes bricht sie ab - darum laeuft jede Abfrage mit
+;   gesperrten Interrupts, und nur hier wird mit dem Modul gesprochen.
+;
+; Ohne K806: serielle Maus (Microsoft oder Logitech) an einer K801 mit
+; 2661 (Stufe 3u, ser_suchen). Kein Empfangsinterrupt (der Interrupt der
+; K801 folgt TxRDY); stattdessen Kanal 2 des 8253 waehrend GEM auf 3433
+; statt 27463 (rund 146 Hz), ser_tick holt die Zeichen.
+;
+; Abgefragt wird das INT-Bit bei jedem VDI-Aufruf (update_screen ruft
+; k806_abfrage) und auf der K235 zusaetzlich im Zeittakt (INT 08h).
+; IRQ2 wird nicht benutzt (Interruptflut bei schneller Bewegung).
+;
+VERSION		EQU	23
+
+	cseg
+
+extrn	mouse_port:byte
+extrn	mouse_type:byte
+
+eject
+;******************************************************************************
+;mouse_function 							      *
+;	Entry point for all mouse code					      *
+;									      *
+;		Entry	bl = function number				      *
+;									      *
+;			bl = 0 Reserved 				      *
+;									      *
+;			bl = 1 Initialize mouse 			      *
+;				Set's baud rate, parity, stop bits	      *
+;				Initializes the interrupt vector location     *
+;									      *
+;			       Exit none				      *
+;									      *
+;			bl = 2 Deinitialize the mouse			      *
+;				Puts interrupt vector location back	      *
+;				Turns off receive interrupt		      *
+;									      *
+;			       Exit none				      *
+;									      *
+;			bl =  3 Return mouse status/coordinates		      *
+;									      *
+;			       Exit					      *
+;									      *
+;					al = 0 nothing happened 	      *
+;									      *
+;					al = 1 button press		      *
+;						ah = character information    *
+;									      *
+;					al = 2 coordinate information	      *
+;						x1 = current x		      *
+;						y1 = current y		      *
+;									      *
+;									      *
+;******************************************************************************
+public  mouse_function
+
+mouse_function:
+	sub	ax,ax			; pre-set status
+	dec	bl			; convert [bl] to index
+	cmp	bl,2			; only 0,1,2 allowed 
+	ja	mouse_none
+	xor	bh,bh			; [bx] = table index
+	add	bx,bx			; [bx] = table offset 
+	jmp	cs:mouse_funcs[bx]
+;
+mouse_none:
+	xor	ax,ax
+	ret
+;
+mouse_funcs:
+	dw	mouse_init
+	dw	mouse_deinit
+	dw	mouse_status	
+
+; dummy button/motion routines
+;------------------------------
+public  umotvec
+public  ubutvec
+umotvec:	retf			;call to user defined motion vector
+ubutvec:	retf
+
+eject
+dseg
+
+	public	MOUSE_BT
+
+; Version/Patch Area
+;-------------------
+; As from Version 14 we have an eight byte sequence:
+; NNzyxgPT where NN is the mouse version, P is the port number
+; and T is the mouse type.
+;
+mouse_version	db	VERSION/10 + '0'
+		db	VERSION MOD 10 + '0'
+
+		cseg
+;
+; Stufe 1: keine Maushardware - Anmelden und Abmelden setzen nur den
+; Zustand zurueck, der Status meldet, was die Tastaturmaus hinterlassen hat.
+;
+mouse_init:	mov	k806_ds, ds		;Datensegment, in dem die Maus lebt
+		pushf				;(siehe update_screen)
+		cli
+		xor	ax, ax
+		mov	mouse_status_byte, al
+		mov	mouse_switch_byte, al
+		mov	k806_alt, al
+;
+; Zeiger in die Bildmitte, wie es die PC-Maustreiber tun. Bei (0,0)
+; steht er in der Menueleiste; dann gehoert die Maus dem Bildschirm-
+; verwalter des AES, und der erste Klick ausserhalb geht verloren.
+;
+		mov	gcurx, (xresmx + 1) / 2
+		mov	gcury, (yresmx + 1) / 2
+		popf
+		call	k806_suchen
+		cmp	k806_da, 0
+		jnz	mi_k806
+		call	ser_suchen		;keine K806: serielle Maus?
+		cmp	ser_da, 0
+		jz	mi_raus
+		mov	KBD_MOUSE_STS, 0
+		mov	mouse_type, 1
+		call	ser_start
+		ret
+mi_k806:	mov	KBD_MOUSE_STS, 0	;mit Maus: Tastaturmaus aus
+		mov	mouse_type, 1		;und Zeiger immer zeigen (SHOW_CUR
+						;blendet bei Typ 0 ohne Tastatur-
+						;maus aus, ViewMAX-Verhalten)
+		call	k806_start
+mi_raus:	ret
+;
+mouse_deinit:	cmp	ser_da, 0
+		jz	md_1
+		call	ser_stop
+md_1:		cmp	k806_da, 0
+		jz	md_raus
+		call	k806_stop
+md_raus:	ret
+;
+; Return current mouse status
+;
+mouse_status:	pushf
+		cli	
+		mov	al, mouse_status_byte
+		mov	ah, mouse_switch_byte
+		mov	mouse_status_byte, 0
+		mov	bx, gcurx
+		mov	X1, bx
+		mov	cx, gcury
+		mov	Y1, cx
+		popf	
+		ret
+;
+KEYBOARD_MOUSE:
+	push	ds
+	push	bp
+	mov	FIRST_MOTN, 0ffh		;if first mouse then turn off
+	mov	dx, bx
+	or	dx, cx				;DMV: OR, nicht ADD (-3/+3 ist
+	jz	keyboard_mouse_button		;keine Knopfmeldung)
+	mov	mouse_status_byte, 2
+	add	bx,gcurx ;mouse_x			;
+	add	cx,gcury ;mouse_y
+	call	clip_cross			;bx,cx = new coordinate values
+	mov	zeiger_x, bx			;DMV: Sollstand fuer zeiger_nach
+	mov	zeiger_y, cx
+	mov	zeiger_neu, 1
+;;;	mov	mouse_x, bx
+;;;	mov	mouse_y, cx
+	push	bx
+	push	cx
+	callf	dword ptr	usermot		;call the user defined motion
+	pop	cx
+	pop	bx
+	push	bx
+	push	cx
+	callf	dword ptr	usercur		;call the cursor draw routine
+	pop	cx
+	pop	bx
+;
+; DMV: den Zeiger selbst zeichnen. Unter dem AES zeigt usercur auf ein
+; blosses RETF; das AES zeichnet spaeter ueber drawrat. Sein drawrat
+; meldet "verschoben" aber mit dem Rueckgabewert newy - bei y = 0 geht
+; die Bewegung verloren, solange sie wie hier mitten in einem VDI-Aufruf
+; ankommt (Tastaturmaus). Wir sind im VDI-Aufruf, der Puffer wird danach
+; ohnehin auf den Schirm gebracht.
+;
+; Im Interrupt der K806 nicht: dort zeichnet das AES selbst (drawrat),
+; und das schuetzt sich mit dr_invdi gegen das Zeichnen im Hauptlauf.
+;
+	cmp	im_isr, 0
+	jnz	keyboard_mouse_exit
+	push	dx
+	push	si
+	push	di
+	push	es
+	pushf
+	cli
+	push	cs
+	call	mov_cur
+	popf
+	pop	es
+	pop	di
+	pop	si
+	pop	dx
+	jmps	keyboard_mouse_exit
+
+keyboard_mouse_button:
+	mov	mouse_status_byte, 1
+	xor	ah, ah
+	mov	MOUSE_BT,ax			;save the button status
+	push	ax
+	callf	dword ptr userbut		;call the user defined button
+	pop	ax
+	and	al, al
+	jz	kbd_mouse_switch_exit		;exit if the second call
+	mov	mouse_switch_byte,20h
+	test	al,1
+	jnz	kbd_mouse_switch_exit
+	inc	mouse_switch_byte
+	test	al,2
+	jnz	kbd_mouse_switch_exit
+	inc	mouse_switch_byte
+kbd_mouse_switch_exit:
+keyboard_mouse_exit:
+	pop	bp
+	pop	ds
+	ret
+
+;======================================================================
+; K806
+;======================================================================
+K_OBF		equ	01h
+K_IBF		equ	02h
+K_INT		equ	40h
+;
+; k806_suchen: Modul auf 2A? Erst die Erkennung des DOS fragen
+; (IOCTL 440Ch/6Fh auf PRN, DMV-Schnittstellen Abschnitt 2): steht dort
+; ein 2651/2661, ist es keine Maus. Dann das Protokoll: Interrupts aus,
+; absolute Position holen - es muessen fuenf Bytes kommen.
+;
+k806_suchen:
+		mov	k806_da, 0
+		mov	k806_port, 30h
+		mov	ax, 3D00h		;PRN oeffnen
+		mov	dx, offset prn_name
+		int	21h
+		jc	ks_proto
+		mov	bx, ax
+		mov	ax, 440Ch
+		mov	cx, 056Fh
+		mov	dx, offset ioctl_puf
+		int	21h
+		pushf
+		mov	ah, 3Eh
+		int	21h
+		popf
+		jc	ks_proto
+		cmp	byte ptr ioctl_puf, 'D'
+		jnz	ks_proto
+		cmp	byte ptr ioctl_puf+1, 'M'
+		jnz	ks_proto
+		cmp	byte ptr ioctl_puf+2, 'V'
+		jnz	ks_proto
+		mov	al, ioctl_puf+4+4	;DMV_IfTab, Haelfte 2A
+		cmp	al, 3
+		jnz	ks_raus			;leer oder serieller Baustein
+		mov	al, ioctl_puf+12+4	;B_IfBase 2A
+		xor	ah, ah
+		mov	k806_port, ax
+;
+; Nach der Anleitung "Hardware erkennen" (DMVGRAF GHW.INC, gh_maus): Ein
+; leerer Steckplatz liefert auf echter Hardware das untere Byte der
+; Portadresse zurueck (MAME: FFh). Liefern alle vier Anschluesse nur das,
+; ist dort nichts. Sonst Befehl 00h: danach zeigt F1 (Statusbit 3) das
+; Adressbit 0 des letzten Schreibens, also 1, und es kommen genau fuenf
+; Datenbytes.
+;
+ks_proto:
+		mov	dx, k806_port
+		xor	cx, cx			;CX = Anschluesse ohne Antwort
+ks_echo:	in	al, dx
+		cmp	al, dl
+		jz	ks_e1
+		cmp	al, 0FFh
+		jnz	ks_e2
+ks_e1:		inc	cx
+ks_e2:		inc	dx
+		mov	ax, dx
+		sub	ax, k806_port
+		cmp	ax, 4
+		jb	ks_echo
+		cmp	cx, 4
+		jz	ks_raus
+		pushf
+		cli
+		mov	al, 02h			;Interrupts aus
+		call	k806_kmd
+		jc	ks_cli
+		call	k806_leer
+		mov	al, 00h			;absolute Position
+		call	k806_kmd
+		jc	ks_cli
+		mov	dx, k806_port
+		inc	dx
+		in	al, dx
+		test	al, 08h			;F1 = A0 des letzten Schreibens
+		jz	ks_cli
+		call	k806_fuenf
+		jc	ks_cli
+		mov	cx, 2500		;ein sechstes Byte: keine K806
+ks_sechs:	in	al, dx
+		test	al, K_OBF
+		jnz	ks_cli
+		loop	ks_sechs
+		mov	k806_da, 1
+ks_cli:		popf
+ks_raus:	ret
+;
+; k806_start: Bereich unbegrenzt (XMIN/YMIN 8000h, XMAX/YMAX 7FFFh, wie
+; DDNCR.SYS), Zaehler auf 0, auf der K235 Interrupt einhaengen.
+;
+k806_start:
+		mov	k235, 0
+		pushf
+		cli
+		mov	al, 0Ah
+		mov	bx, 8000h
+		call	k806_param
+		mov	al, 05h
+		mov	bx, 7FFFh
+		call	k806_param
+		mov	al, 09h			;Zaehler leeren
+		call	k806_kmd
+		call	k806_fuenf
+		call	k806_leer
+		popf
+		call	pic_suchen
+		jnc	kst_poll
+;
+; K235: nicht ueber IRQ2. Jede Bewegung loeste einen Interrupt aus (bis
+; zu 4000 je Sekunde), jeder kostete Befehl 09, fuenf Bytes, Befehl 03
+; und die Rueckrufe ins AES - der Rechner kam kaum noch zu etwas anderem
+; (Befund rfka01: Maus ruckelt). Jetzt wird das INT-Bit bei jedem
+; VDI-Aufruf und zusaetzlich im Zeittakt (INT 08h, 18,2 je Sekunde)
+; abgefragt; die K806 zaehlt dazwischen weiter.
+;
+		mov	k235, 1
+		mov	ax, 3508h
+		int	21h
+		mov	alt08, bx
+		mov	alt08+2, es
+		push	ds
+		push	cs
+		pop	ds
+		mov	dx, offset k806_tick
+		mov	ax, 2508h
+		int	21h
+		pop	ds
+kst_poll:	pushf
+		cli
+		mov	al, 07h			;Bewegung und Schalter
+		call	k806_kmd
+		mov	al, 03h
+		call	k806_kmd
+		popf
+		ret
+;
+k806_stop:
+		pushf
+		cli
+		mov	al, 02h
+		call	k806_kmd
+		mov	al, 03h
+		call	k806_kmd
+		call	k806_leer
+		cmp	k235, 0
+		jz	kso_raus
+		popf
+		push	ds
+		lds	dx, dword ptr alt08
+		mov	ax, 2508h
+		int	21h
+		pop	ds
+		mov	k235, 0
+		ret
+kso_raus:	popf
+		ret
+;
+; pic_suchen: 8259 da (K235)? Maskenregister schreiben und lesen, wie
+; der Startbildschirm. CF = 1: vorhanden.
+;
+pic_suchen:
+		pushf
+		cli
+		in	al, 91h
+		mov	ah, al
+		mov	al, 0AAh
+		out	91h, al
+		in	al, 91h
+		cmp	al, 0AAh
+		jnz	ps_nein
+		mov	al, 55h
+		out	91h, al
+		in	al, 91h
+		cmp	al, 55h
+		jnz	ps_nein
+		mov	al, ah
+		out	91h, al
+		popf
+		stc
+		ret
+ps_nein:	mov	al, ah
+		out	91h, al
+		popf
+		clc
+		ret
+;
+; k806_kmd: AL = Befehl. Wartet auf IBF = 0. CF = 1: Modul antwortet nicht.
+;
+k806_kmd:
+		push	cx
+		push	dx
+		mov	dx, k806_port
+		inc	dx
+		mov	ah, al
+		mov	cx, 4000
+kk_w:		in	al, dx
+		test	al, K_IBF
+		jz	kk_ok
+		loop	kk_w
+		pop	dx
+		pop	cx
+		stc
+		ret
+kk_ok:		mov	al, ah
+		out	dx, al
+		pop	dx
+		pop	cx
+		clc
+		ret
+;
+k806_dat:	;AL = Parameter
+		push	cx
+		push	dx
+		mov	dx, k806_port
+		inc	dx
+		mov	ah, al
+		mov	cx, 4000
+kd_w:		in	al, dx
+		test	al, K_IBF
+		jz	kd_ok
+		loop	kd_w
+kd_ok:		dec	dx
+		mov	al, ah
+		out	dx, al
+		pop	dx
+		pop	cx
+		ret
+;
+k806_param:	;AL = Befehl, BX = Wert fuer X und Y
+		call	k806_kmd
+		mov	al, bl
+		call	k806_dat
+		mov	al, bh
+		call	k806_dat
+		mov	al, bl
+		call	k806_dat
+		mov	al, bh
+		call	k806_dat
+		ret
+;
+; k806_fuenf: fuenf Bytes nach k806_puf. CF = 1: Zeitueberschreitung.
+;
+k806_fuenf:
+		push	cx
+		push	dx
+		push	si
+		mov	si, offset k806_puf
+		mov	dx, k806_port
+		inc	dx
+kfu_byte:	mov	cx, 4000
+kfu_w:		in	al, dx
+		test	al, K_OBF
+		jnz	kfu_da
+		loop	kfu_w
+		pop	si
+		pop	dx
+		pop	cx
+		stc
+		ret
+kfu_da:		dec	dx
+		in	al, dx
+		inc	dx
+		mov	[si], al
+		inc	si
+		cmp	si, offset k806_puf + 5
+		jb	kfu_byte
+		pop	si
+		pop	dx
+		pop	cx
+		clc
+		ret
+;
+k806_leer:	;Ausgabepuffer leerlesen
+		push	cx
+		push	dx
+		mov	dx, k806_port
+		mov	cx, 16
+kl_l:		inc	dx
+		in	al, dx
+		dec	dx
+		test	al, K_OBF
+		jz	kl_raus
+		in	al, dx
+		loop	kl_l
+kl_raus:	pop	dx
+		pop	cx
+		ret
+;
+; k806_abfrage: steht INT an, relative Position holen, quittieren und an
+; GEM melden. DS = Datensegment des Treibers. Alle Register bleiben.
+;
+	public	k806_abfrage
+k806_abfrage:
+		cmp	k806_da, 0
+		jnz	ka_los
+		cmp	ser_da, 0
+		jz	ka_nichts
+		jmp	ser_abfrage
+ka_nichts:	ret
+ka_los:		push	ax
+		push	bx
+		push	cx
+		push	dx
+		push	si
+		push	di
+		push	bp
+		push	es
+		pushf
+		cli
+		mov	dx, k806_port
+		inc	dx
+		in	al, dx
+		test	al, K_INT
+		jz	ka_raus
+		mov	al, 09h
+		call	k806_kmd
+		jc	ka_quitt
+		call	k806_fuenf
+		jc	ka_quitt
+		mov	al, 03h
+		call	k806_kmd
+		mov	ax, word ptr k806_puf
+		call	k806_skal
+		mov	bx, ax			;dx
+		mov	ax, word ptr k806_puf+2
+		neg	ax			;Y zaehlt nach oben
+		call	k806_skal
+		mov	cx, ax			;dy
+		mov	ax, bx
+		or	ax, cx
+		jz	ka_knopf
+		call	KEYBOARD_MOUSE		;Bewegung
+ka_knopf:	mov	al, k806_puf+4
+		and	al, 03h			;S1 links -> Bit 0, S2 rechts -> Bit 1
+		cmp	al, k806_alt
+		jz	ka_raus
+		mov	k806_alt, al
+		xor	bx, bx
+		xor	cx, cx
+		call	KEYBOARD_MOUSE		;Knopf
+		jmps	ka_raus
+ka_quitt:	call	k806_leer
+		mov	al, 03h
+		call	k806_kmd
+ka_raus:	popf
+		pop	es
+		pop	bp
+		pop	di
+		pop	si
+		pop	dx
+		pop	cx
+		pop	bx
+		pop	ax
+		ret
+;======================================================================
+; Serielle Maus an der K801 (Stufe 3u)
+;======================================================================
+;
+; ser_suchen: nur auf der K235 (Zeittakt noetig). IOCTL 440Ch/6Fh auf
+; PRN, jede Haelfte mit 2661 (DMV_IfTab = 2) probieren.
+;
+ser_suchen:
+		mov	ser_da, 0
+		call	pic_suchen
+		jc	ss_k235
+		ret
+ss_k235:	mov	ax, 3D00h		;PRN oeffnen
+		mov	dx, offset prn_name
+		int	21h
+		jc	ss_raus
+		mov	bx, ax
+		mov	ax, 440Ch
+		mov	cx, 056Fh
+		mov	dx, offset ioctl_puf
+		int	21h
+		pushf
+		mov	ah, 3Eh
+		int	21h
+		popf
+		jc	ss_raus
+		cmp	byte ptr ioctl_puf, 'D'
+		jnz	ss_raus
+		cmp	byte ptr ioctl_puf+1, 'M'
+		jnz	ss_raus
+		cmp	byte ptr ioctl_puf+2, 'V'
+		jnz	ss_raus
+		mov	si, 0
+ss_haelfte:	mov	bx, offset ioctl_puf
+		add	bx, si
+		cmp	byte ptr 4[bx], 2	;DMV_IfTab: 2661
+		jnz	ss_w
+		mov	al, 12[bx]		;B_IfBase
+		xor	ah, ah
+		mov	ser_port, ax
+		push	si
+		call	ser_probe
+		pop	si
+		cmp	ser_da, 0
+		jnz	ss_raus
+ss_w:		inc	si
+		cmp	si, 8
+		jb	ss_haelfte
+ss_raus:	ret
+;
+; ser_probe: Moderegister und Befehl merken, Maus 150 ms stromlos
+; (Befehl 10h), MR1 = 4Ah (7N1, async 16x), MR2 = 37h (1200 Baud),
+; Befehl 36h (RTS, DTR, Empfaenger, Fehler-Reset, Sender aus), bis 0,5 s
+; auf "M". Ohne Maus wird der alte Zustand zurueckgeschrieben.
+; 2661 an der K801: lesen ab Port+0, schreiben ab Port+4.
+;
+ser_probe:
+		mov	dx, ser_port
+		add	dx, 3
+		in	al, dx			;Befehl lesen (setzt MR-Zeiger zurueck)
+		mov	ser_kmd, al
+		dec	dx
+		in	al, dx			;MR1
+		mov	ser_mr1, al
+		in	al, dx			;MR2
+		mov	ser_mr2, al
+		add	dx, 5
+		mov	al, 10h			;DTR und RTS aus: Maus stromlos
+		out	dx, al
+		mov	ax, 15			;150 ms
+		call	ser_warten
+		mov	dx, ser_port
+		add	dx, 3
+		in	al, dx			;MR-Zeiger zurueck
+		add	dx, 3
+		mov	al, 4Ah			;MR1: async 16x, 7 Bit, ohne Paritaet, 1 Stop
+		out	dx, al
+		mov	al, 37h			;MR2: 1200 Baud
+		out	dx, al
+		inc	dx
+		mov	al, 36h			;RTS, DTR, Empfaenger, Fehler-Reset
+		out	dx, al
+		call	ser_m
+		jnc	sp_da
+		call	ser_zurueck
+		ret
+sp_da:		mov	ser_da, 1
+		ret
+;
+; ser_m: bis 0,5 s auf "M" warten. CF = 1: keins gekommen.
+;
+ser_m:
+		mov	ah, 2Ch
+		int	21h
+		mov	ser_t0, dx
+		mov	ser_t0+2, cx
+sm_l:		mov	dx, ser_port
+		inc	dx
+		in	al, dx
+		test	al, 02h			;RxRDY
+		jz	sm_zeit
+		dec	dx
+		in	al, dx
+		and	al, 7Fh
+		cmp	al, 'M'
+		jnz	sm_zeit
+		clc
+		ret
+sm_zeit:	mov	ax, 50
+		call	ser_um
+		jnc	sm_l
+		stc
+		ret
+;
+; ser_warten: AX Hundertstel warten (DOS-Uhr).
+;
+ser_warten:
+		push	ax
+		mov	ah, 2Ch
+		int	21h
+		mov	ser_t0, dx
+		mov	ser_t0+2, cx
+		pop	ax
+sw_l:		push	ax
+		call	ser_um
+		pop	ax
+		jnc	sw_l
+		ret
+;
+; ser_um: CF = 1, wenn seit ser_t0 mindestens AX Hundertstel vergangen
+; sind (hoechstens eine Minute).
+;
+ser_um:
+		push	ax
+		mov	ah, 2Ch
+		int	21h
+		pop	ax
+		push	bx
+		mov	bl, dh
+		sub	bl, byte ptr ser_t0+1	;Sekunden
+		jnc	su_1
+		add	bl, 60
+su_1:		mov	bh, 100
+		push	ax
+		mov	al, bl
+		mul	bh
+		mov	bx, ax
+		pop	ax
+		mov	dh, 0
+		add	bx, dx			;+ Hundertstel jetzt
+		mov	dl, byte ptr ser_t0
+		sub	bx, dx			;- Hundertstel am Anfang
+		cmp	bx, ax
+		pop	bx
+		jb	su_nein
+		stc
+		ret
+su_nein:	clc
+		ret
+;
+; ser_zurueck: Moderegister und Befehl wie vorher.
+;
+ser_zurueck:
+		mov	dx, ser_port
+		add	dx, 3
+		in	al, dx			;MR-Zeiger zurueck
+		add	dx, 3
+		mov	al, ser_mr1
+		out	dx, al
+		mov	al, ser_mr2
+		out	dx, al
+		inc	dx
+		mov	al, ser_kmd
+		out	dx, al
+		ret
+;
+; ser_start: Zeittakt einhaengen, Kanal 2 auf 3433 (rund 146 Hz).
+;
+ser_start:
+		mov	ser_zust, 3
+		mov	ser_dx, 0
+		mov	ser_dy, 0
+		mov	ser_neu, 0
+		mov	ser_takt, 0
+		mov	ax, 3508h
+		int	21h
+		mov	alt08, bx
+		mov	alt08+2, es
+		pushf
+		cli
+		push	ds
+		push	cs
+		pop	ds
+		mov	dx, offset ser_tick
+		mov	ax, 2508h
+		int	21h
+		pop	ds
+		mov	al, 0B6h		;Kanal 2, Modus 3
+		out	83h, al
+		mov	ax, 3433
+		out	82h, al
+		mov	al, ah
+		out	82h, al
+		popf
+		ret
+;
+ser_stop:
+		pushf
+		cli
+		mov	al, 0B6h		;Kanal 2 wieder 27463 (18,2 Hz)
+		out	83h, al
+		mov	ax, 27463
+		out	82h, al
+		mov	al, ah
+		out	82h, al
+		push	ds
+		lds	dx, dword ptr alt08
+		mov	ax, 2508h
+		int	21h
+		pop	ds
+		call	ser_zurueck
+		mov	ser_da, 0
+		popf
+		ret
+;
+; ser_tick: INT 08h waehrend GEM. Wartende Zeichen holen (der 2661 haelt
+; hoechstens zwei), EOI; jeden achten Takt an den alten INT 08h (der
+; quittiert selbst). Danach ein fertiges Paket an GEM melden.
+;
+ser_tick:
+		push	ax
+		push	dx
+		push	ds
+		mov	ax, k806_ds
+		mov	ds, ax
+		mov	dx, ser_port
+		inc	dx
+		in	al, dx
+		test	al, 38h			;Fehler: zuruecksetzen
+		jz	st_l
+		add	dx, 6
+		mov	al, 36h
+		out	dx, al
+		sub	dx, 6
+		in	al, dx
+st_l:		test	al, 02h			;RxRDY
+		jz	st_takt
+		dec	dx
+		in	al, dx
+		call	ser_byte
+		inc	dx
+		in	al, dx
+		jmps	st_l
+st_takt:	inc	ser_takt
+		cmp	ser_takt, 8
+		jb	st_eoi
+		mov	ser_takt, 0
+		pushf
+		callf	dword ptr alt08
+		jmps	st_melden
+st_eoi:		mov	al, 20h
+		out	90h, al
+st_melden:	cmp	ser_neu, 0
+		jz	st_raus
+		cmp	im_tick, 0		;nicht verschachteln
+		jnz	st_raus
+		mov	im_tick, 1
+		mov	im_isr, 1
+if direkt
+		mov	im_isr_cs, 1
+endif
+		call	ser_abfrage
+if direkt
+		mov	im_isr_cs, 0
+endif
+		mov	im_isr, 0
+		mov	im_tick, 0
+st_raus:	pop	ds
+		pop	dx
+		pop	ax
+		iret
+;
+; ser_byte: AL = empfangenes Zeichen. Bit 6 = erstes Byte eines Pakets.
+; Drei Bytes (Microsoft); das vierte Logitech-Byte hat kein Bit 6 und
+; faellt im Zustand 3 weg.
+;
+ser_byte:
+		test	al, 40h
+		jz	sb_1
+		mov	ser_b0, al
+		mov	ser_zust, 1
+		ret
+sb_1:		cmp	ser_zust, 1
+		jnz	sb_2
+		mov	ser_b1, al
+		mov	ser_zust, 2
+		ret
+sb_2:		cmp	ser_zust, 2
+		jz	sb_3
+		ret
+sb_3:		mov	ser_zust, 3
+		push	bx
+		push	cx
+		and	al, 3Fh			;dy: Y7..6 aus Byte 0 Bit 3..2
+		mov	ah, ser_b0
+		and	ah, 0Ch
+		mov	cl, 4
+		shl	ah, cl
+		or	al, ah
+		cbw
+		add	ser_dy, ax
+		mov	al, ser_b1		;dx: X7..6 aus Byte 0 Bit 1..0
+		and	al, 3Fh
+		mov	ah, ser_b0
+		and	ah, 03h
+		mov	cl, 6
+		shl	ah, cl
+		or	al, ah
+		cbw
+		add	ser_dx, ax
+		mov	al, ser_b0		;Knoepfe: links Bit 5, rechts Bit 4
+		xor	ah, ah
+		test	al, 20h
+		jz	sb_4
+		or	ah, 01h
+sb_4:		test	al, 10h
+		jz	sb_5
+		or	ah, 02h
+sb_5:		mov	ser_kn, ah
+		mov	ser_neu, 1
+		pop	cx
+		pop	bx
+		ret
+;
+; ser_abfrage: gesammelte Bewegung und Knoepfe an GEM, wie k806_abfrage.
+;
+ser_abfrage:
+		push	ax
+		push	bx
+		push	cx
+		push	dx
+		push	si
+		push	di
+		push	bp
+		push	es
+		pushf
+		cli
+		cmp	ser_neu, 0
+		jz	sa_raus
+		mov	ser_neu, 0
+		mov	ax, ser_dx
+		mov	ser_dx, 0
+		call	k806_skal
+		mov	bx, ax
+		mov	ax, ser_dy
+		mov	ser_dy, 0
+		call	k806_skal
+		mov	cx, ax
+		mov	ax, bx
+		or	ax, cx
+		jz	sa_knopf
+		call	KEYBOARD_MOUSE		;Bewegung
+sa_knopf:	mov	al, ser_kn
+		cmp	al, k806_alt
+		jz	sa_raus
+		mov	k806_alt, al
+		xor	bx, bx
+		xor	cx, cx
+		call	KEYBOARD_MOUSE		;Knopf
+sa_raus:	popf
+		pop	es
+		pop	bp
+		pop	di
+		pop	si
+		pop	dx
+		pop	cx
+		pop	bx
+		pop	ax
+		ret
+;
+; Beschleunigung, sanfter als im BBC-Treiber: bis 6 Schritte 1:1,
+; darueber das Anderthalbfache.
+;
+k806_skal:
+		cmp	ax, 6
+		jg	ksk_mehr
+		cmp	ax, -6
+		jl	ksk_mehr
+		ret
+ksk_mehr:	push	bx			;ab 7 Schritten das Anderthalbfache
+		mov	bx, ax
+		sar	ax, 1
+		add	ax, bx
+		pop	bx
+		ret
+;
+; zeiger_nach: am Anfang von update_screen. Hat der Interrupt der K806
+; den Zeiger bewegt, das AES ihn aber noch nicht gezeichnet (es zeichnet
+; aufgeschoben, solange es selbst im VDI steckt), wird er hier an die
+; neue Stelle gesetzt - so kommt jede Bewegung mit dem naechsten
+; VDI-Aufruf auf den Schirm. mov_cur beachtet HIDE_CNT.
+;
+	public	zeiger_nach
+zeiger_nach:
+		cmp	zeiger_neu, 0
+		jnz	zn_los
+		ret
+zn_los:		push	ax
+		push	bx
+		push	cx
+		push	dx
+		push	si
+		push	di
+		push	bp
+		push	es
+		pushf
+		cli
+		mov	zeiger_neu, 0
+		mov	bx, zeiger_x
+		mov	cx, zeiger_y
+		cmp	bx, gcurx
+		jnz	zn_mal
+		cmp	cx, gcury
+		jz	zn_raus
+zn_mal:		push	ds
+		push	cs
+		call	mov_cur
+		pop	ds
+zn_raus:	popf
+		pop	es
+		pop	bp
+		pop	di
+		pop	si
+		pop	dx
+		pop	cx
+		pop	bx
+		pop	ax
+		ret
+;
+; Zeittakt (INT 08h, K235): erst der alte Behandler (DOS-Uhr, INT 1Ch),
+; dann die Maus abfragen.
+;
+k806_tick:
+		pushf
+		callf	dword ptr alt08
+		push	ds
+		push	ax
+		mov	ax, k806_ds
+		mov	ds, ax
+		cmp	im_tick, 0		;nicht verschachteln
+		jnz	kt_raus
+		mov	im_tick, 1
+		mov	im_isr, 1
+if direkt
+		mov	im_isr_cs, 1
+endif
+		call	k806_abfrage
+if direkt
+		mov	im_isr_cs, 0
+endif
+		mov	im_isr, 0
+		mov	im_tick, 0
+kt_raus:	pop	ax
+		pop	ds
+		iret
+;
+k806_ds		dw	0
+alt08		dw	0, 0
+
+
+
+		dseg
+mouse_btns		dw	0
+MOUSE_BT		dw	0	;data variable for button status
+mouse_status_byte	db	0
+mouse_switch_byte	db	0
+mouse_x1		dw	0
+mouse_y1		dw	0
+mouse_x0		dw	0
+mouse_y0		dw	0
+mouse_dx		dw	0
+mouse_dy		dw	0
+mouse_prevbtns		dw	0
+mouse_lock		db	0
+	public	k806_da
+k806_da			db	0	;1 = K806 gefunden
+k806_port		dw	30h	;Datenport, Status = +1
+k806_puf		db	0,0,0,0,0
+k806_alt		db	0	;Schalter beim letzten Mal
+k235			db	0	;1 = Interrupt eingehaengt
+pic_alt			db	0	;Maske vorher
+im_isr			db	0	;1 = Abfrage aus dem Zeittakt
+im_tick			db	0
+zeiger_x		dw	0	;zuletzt gemeldete Zeigerstelle
+zeiger_y		dw	0
+zeiger_neu		db	0
+ser_da			db	0	;1 = serielle Maus an der K801
+ser_port		dw	0	;2661: lesen ab hier, schreiben ab +4
+ser_kmd			db	0	;Befehl und Moderegister vorher
+ser_mr1			db	0
+ser_mr2			db	0
+ser_t0			dw	0, 0	;DOS-Uhr (DX, CX) beim Warten
+ser_zust		db	3	;Byte im Paket: 1, 2, 3 = fertig
+ser_b0			db	0
+ser_b1			db	0
+ser_dx			dw	0	;gesammelte Bewegung
+ser_dy			dw	0
+ser_kn			db	0	;Knoepfe (Bit 0 links, Bit 1 rechts)
+ser_neu			db	0	;1 = Paket wartet
+ser_takt		db	0	;Zaehler fuer den alten INT 08h
+prn_name		db	'PRN',0
+ioctl_puf		rb	34
+
+; public/global mouse vectors
+;----------------------------
+public usermot
+usermot	dw	offset umotvec
+	dw	seg    umotvec       
+public  userbut
+userbut	dw	offset ubutvec
+	dw	seg    ubutvec
+public  usercur
+usercur	dw	offset mov_cur
+	dw	seg    mov_cur		
+

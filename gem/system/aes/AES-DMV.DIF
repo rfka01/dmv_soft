@@ -1,0 +1,486 @@
+--- orig/AES.H
++++ dmv/AES.H
+@@ -25,7 +25,7 @@
+ #define PROPLIB 1				/* Include get_prop(), put_prop() etc */
+ #define XAPPLIB 1				/* Include appl_getinfo()? */
+ #define XSHELL  1				/* Include xshl_*() calls? */
+-#define EMSDESK 1				/* Allow xgrf_dtmfdb to use EMS? */
++#define EMSDESK 0				/* DMV: kein EMS, spart Code (rfka01 5.11.2026) */
+ 
+ #define DEBUG 0					/* Include code for debugging? */
+ 
+--- orig/AESPROTO.H
++++ dmv/AESPROTO.H
+@@ -281,6 +281,7 @@
+ #if GROWBOX
+ 	EXTERN VOID gr_growbox(GRECT *po, GRECT *pt);
+ 	EXTERN VOID gr_shrinkbox(GRECT *po, GRECT *pt);
++	EXTERN VOID prop_anim(LPBYTE prog, LPBYTE sect, LPBYTE val);
+ #endif
+ EXTERN WORD gr_watchbox(LPTREE tree, WORD obj, WORD instate, WORD outstate);
+ EXTERN WORD gr_slidebox(LPTREE tree, WORD parent, WORD obj, WORD isvert);
+--- orig/AESVAR.H
++++ dmv/AESVAR.H
+@@ -96,6 +96,7 @@
+ EXT BOOLEAN root_on_top;
+ EXT PD		*ctl_pd;	/* Menu manager pd */
+ 
++EXT WORD    gl_noanim;	/* DMV: 1 = keine Zoom-Rahmen (GEM.AES.Animation=0) */
+ EXT LONG    gl_boxtick;	/* Value to slow down graf_*box() animations */
+ 
+ EXTERN LONG NUM_TICK;	/* Incremented by the tick interrupt */
+--- orig/GEMASM.AS
++++ dmv/GEMASM.AS
+@@ -41,7 +41,7 @@
+ 	.globl	_switchto
+ 	.globl	_gotopgm
+ 	.globl	_dsptch
+-	.globl	_usergo
++;	.globl	_usergo
+ 	.globl	_psetup
+ 	.globl  _dspstk
+ 	.globl	_disp
+@@ -119,21 +119,21 @@
+ ;
+ ; usergo(addr) -- execute in user mode
+ ;
+-_usergo:
+-	mov	bp,sp
+-	lds	di,2[bp]		;long parameter so on stack
+-	mov	bx,#seg(_rlr)
+-	mov	es,bx
+-	mov	bx,es:_rlr
+-	les	bx,es:4[bx]
+-	cli
+-	mov	es:[bx],#1,word
+-	mov	es:2[bx],sp
+-	mov	es:4[bx],ss
+-	mov	sp,es:6[bx]
+-	mov	ss,es:8[bx]
+-	sti	
+-	jmpf	[di]
++;DMV nie aufgerufen; _usergo:
++;DMV nie aufgerufen; 	mov	bp,sp
++;DMV nie aufgerufen; 	lds	di,2[bp]		;long parameter so on stack
++;DMV nie aufgerufen; 	mov	bx,#seg(_rlr)
++;DMV nie aufgerufen; 	mov	es,bx
++;DMV nie aufgerufen; 	mov	bx,es:_rlr
++;DMV nie aufgerufen; 	les	bx,es:4[bx]
++;DMV nie aufgerufen; 	cli
++;DMV nie aufgerufen; 	mov	es:[bx],#1,word
++;DMV nie aufgerufen; 	mov	es:2[bx],sp
++;DMV nie aufgerufen; 	mov	es:4[bx],ss
++;DMV nie aufgerufen; 	mov	sp,es:6[bx]
++;DMV nie aufgerufen; 	mov	ss,es:8[bx]
++;DMV nie aufgerufen; 	sti	
++;DMV nie aufgerufen; 	jmpf	[di]
+ ;
+ ;
+ ;
+--- orig/GEMDOS.C
++++ dmv/GEMDOS.C
+@@ -112,12 +112,14 @@
+ 
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	LPVOID
+ dos_gdta()
+ {
+ 	dos_func(0x2f00, LLDS() );
+ 	return MK_FP(DOS_ES, DOS_BX);
+ }
++#endif
+ 
+ 
+ 	WORD
+@@ -130,6 +132,7 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ dos_spsp(newpsp)
+ 	WORD		newpsp;
+@@ -141,6 +144,7 @@
+ 
+ 	return(DOS_AX);
+ }
++#endif
+ 
+ 
+ 	WORD
+@@ -278,6 +282,7 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ dos_wait()
+ {
+@@ -286,6 +291,7 @@
+ 
+ 	return(DOS_AX);
+ }
++#endif
+ 
+ 
+ 	LPVOID
+--- orig/GEMFSLIB.C
++++ dmv/GEMFSLIB.C
+@@ -435,7 +435,7 @@
+ 	*ftitle = NULL;
+ 	ptmp = &gl_fsobj[0];
+ 	while(*ptmp)
+-	  ob_draw(tree, *ptmp++, MAX_DEPTH);
++	  { ob_draw(tree, *ptmp, MAX_DEPTH); ptmp++; }
+ 	return(TRUE);
+ }
+ 
+--- orig/GEMGRLIB.C
++++ dmv/GEMGRLIB.C
+@@ -325,6 +325,7 @@
+ 	WORD		cnt, xstep, ystep;
+ 	GRECT		t;
+ 
++	if (gl_noanim) return;
+ 	r_set(&t, srcx, srcy, w, h);
+ 
+ 	signx = (srcx < dstx) ? -1 : 1;
+@@ -351,6 +352,7 @@
+ 	WORD		cx, cy;
+ 	WORD		cnt, xstep, ystep;
+ 
++	if (gl_noanim) return;
+ 	gr_stepcalc(po->g_w, po->g_h, pt, &cx, &cy, &cnt, &xstep, &ystep);
+ 	gr_movebox(po->g_w, po->g_h, po->g_x, po->g_y, cx, cy);
+ 	po->g_x = cx;
+@@ -374,6 +376,7 @@
+ 	WORD		cx, cy;
+ 	WORD		cnt, xstep, ystep;
+ 
++	if (gl_noanim) return;
+ 	gr_stepcalc(po->g_w, po->g_h, pt, &cx, &cy, &cnt, &xstep, &ystep);
+ 	gr_2box(TRUE, cnt, pt, -xstep, -ystep, TRUE);
+ 	gr_movebox(po->g_w, po->g_h, cx, cy, po->g_x, po->g_y);
+@@ -451,4 +454,17 @@
+ 	return TRUE;
+ }
+ 
+-
++
++
++/* DMV: GEM.AES.Animation = 0 schaltet die Zoom-Rahmen (graf_growbox,
++ * graf_shrinkbox, graf_movebox, form_dial FMD_GROW/FMD_SHRINK) fuer alle
++ * Programme ab; wirkt beim Start (GEM.CFG) und sofort nach prop_put. */
++EXTERN WORD LSTCMP(LPBYTE lst, LPBYTE rst);
++
++	VOID
++prop_anim(prog, sect, val)
++	LPBYTE		prog, sect, val;
++{
++	if (LSTCMP(sect, (LPBYTE)"Animation") && LSTCMP(prog, (LPBYTE)"GEM.AES"))
++		gl_noanim = (val && val[0] == '0');
++}
+--- orig/GEMGSXIF.C
++++ dmv/GEMGSXIF.C
+@@ -383,11 +383,13 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ gsx_button()
+ {
+ 	return( button );
+ }
++#endif
+ 
+ 
+ 	WORD
+--- orig/GEMINIT.C
++++ dmv/GEMINIT.C
+@@ -690,7 +690,7 @@
+ 		     (*(psrc+1) == NULL)) )
+ 	        psrc++;
+ 	      else
+-	        *pdst++ = toupper(*psrc++);
++	        { *pdst++ = toupper(*psrc); psrc++; }
+ 	    }
+ 	    *pdst = NULL;
+ 	    s_tail[0] = strlen(&s_tail[1]);
+@@ -1221,6 +1221,9 @@
+ 		{
+ 			strcpy(propstr, shname_buf);
+ 		}	
++		/* GEM.AES.Animation property: 0 = no zoom boxes (DMV) */
++		if (!prop_get(gemstr, (LPBYTE)"Animation", propstr, 4, 0))
++			gl_noanim = (propstr[0] == '0');
+ 	}
+ 
+ #endif
+--- orig/GEMMNLIB.C
++++ dmv/GEMMNLIB.C
+@@ -159,6 +159,7 @@
+ /*
+ *	Routine to find a desk accessory id number given a process descriptor.
+ */
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ mn_getda(ppd)
+ 	PD		*ppd;
+@@ -172,6 +173,7 @@
+ 	}
+ 	return(0);
+ }
++#endif
+ 
+ 
+ VOID menu_fixup(BYTE *pname)
+--- orig/GEMOBED.C
++++ dmv/GEMOBED.C
+@@ -365,7 +365,7 @@
+ 						/* expand out valid str	*/
+ 	while ( (ii > 0) &&
+ 		(len < edblk.te_tmplen) )
+-	  D.g_valstr[len++] = D.g_valstr[ii-1];
++	  { D.g_valstr[len] = D.g_valstr[ii-1]; len++; }
+ 	D.g_valstr[len] = NULL;
+ 						/* init formatted	*/
+ 						/*   string		*/
+--- orig/GEMOBJOP.C
++++ dmv/GEMOBJOP.C
+@@ -17,6 +17,7 @@
+ 
+ #include "aes.h"
+ 
++#if 0	/* DMV: nie aufgerufen (TADDR-Makros ungenutzt) */
+ 	LPBYTE 
+ obaddr(tree, obj, fld_off)
+ 	LPTREE		tree;
+@@ -25,6 +26,7 @@
+ {
+ 	return( ((LPBYTE)(&tree[obj])) + fld_off );
+ }
++#endif
+ /*
+ 	BYTE
+ ob_sst(tree, obj, pspec, pstate, ptype, pflags, pt, pth)
+--- orig/GEMSHLIB.C
++++ dmv/GEMSHLIB.C
+@@ -527,7 +527,7 @@
+ 		(*psrc != '*') &&
+ 		(*psrc != '.') &&
+ 		(pfcb <= &sfcb[8]) )
+-	  *pfcb++ = toupper(*psrc++);
++	  { *pfcb++ = toupper(*psrc); psrc++; }
+ 						/* pad out with blanks	*/
+ 	while ( pfcb <= &sfcb[8] )
+ 	  *pfcb++ = (*psrc == '*') ? ('?') : (' ');
+@@ -541,7 +541,7 @@
+ 		  (*psrc != ' ') &&
+ 		  (*psrc != '*') &&
+ 		  (pfcb <= &sfcb[11]) )
+-	    *pfcb++ = toupper(*psrc++);
++	    { *pfcb++ = toupper(*psrc); psrc++; }
+ 	}
+ 	while ( pfcb <= &sfcb[11] )
+ 	  *pfcb++ = (*psrc == '*') ? ('?') : (' ');
+--- orig/GEMSUPER.C
++++ dmv/GEMSUPER.C
+@@ -511,6 +511,7 @@
+ 
+ 	  case PROP_PUT:
+        ret = prop_put(PROP_PROG, PROP_SECT, PROP_BUF, PROP_OPT);
++       prop_anim(PROP_PROG, PROP_SECT, PROP_BUF);	/* DMV */
+        break;
+ 
+ 	  case PROP_DEL:
+--- orig/GSX2.AS
++++ dmv/GSX2.AS
+@@ -34,7 +34,7 @@
+ GSXENTRY equ	0efh
+ ;
+ 	.globl	_gsx2
+-	.globl	_umul_div
++;	.globl	_umul_div
+ 	.globl	_mul_div
+ 	.globl	_i_ptsin
+ 	.globl	_i_intin
+@@ -98,19 +98,19 @@
+ ;	d1 = usigned 16 bit integer
+ ;
+ ;***************************************************************************
+-_umul_div:
+-	push	bp		;save the callers bp
+-	mov		bp,sp
+-	mov		bx,dx	;DX = Parameter 1
+-					;AX = Parameter 2
+-	shl		ax,#1		; m2 * 2
+-	mul		bx		; m2 * 2 * m1
+-	mov		bx,04[bp]
+-	div		bx		; m2 * 2 * m1 / d1
+-	inc		ax
+-	shr		ax,#1		; m2 * 2 * m1 / d1 +1 / 2
+-	pop		bp
+-	ret		#2
++;DMV nie aufgerufen; _umul_div:
++;DMV nie aufgerufen; 	push	bp		;save the callers bp
++;DMV nie aufgerufen; 	mov		bp,sp
++;DMV nie aufgerufen; 	mov		bx,dx	;DX = Parameter 1
++;DMV nie aufgerufen; 					;AX = Parameter 2
++;DMV nie aufgerufen; 	shl		ax,#1		; m2 * 2
++;DMV nie aufgerufen; 	mul		bx		; m2 * 2 * m1
++;DMV nie aufgerufen; 	mov		bx,04[bp]
++;DMV nie aufgerufen; 	div		bx		; m2 * 2 * m1 / d1
++;DMV nie aufgerufen; 	inc		ax
++;DMV nie aufgerufen; 	shr		ax,#1		; m2 * 2 * m1 / d1 +1 / 2
++;DMV nie aufgerufen; 	pop		bp
++;DMV nie aufgerufen; 	ret		#2
+ ;
+ ; Near pointers, all stored in DX.
+ ;
+--- orig/LARGE.AS
++++ dmv/LARGE.AS
+@@ -40,12 +40,12 @@
+ ;	.globl	_ADDR
+ 	.globl	_LLDS
+ 	.globl	_LLCS
+-	.globl	_LLSS 
++;	.globl	_LLSS 
+ 	.globl	_LWCOPY
+ 	.globl	_LBCOPY
+ ;	.globl	_LBGET
+ ;	.globl	_LBSET
+-	.globl	_LWGET
++;	.globl	_LWGET
+ ;	.globl	_LWSET
+ ;	.globl	_LLGET
+ ;	.globl	_LLSET
+@@ -129,10 +129,10 @@
+ ;	LLSS()
+ ;
+ ;
+-_LLSS:
+-	xor 	ax,ax
+-	mov 	dx,ss
+-	ret
++;DMV nie aufgerufen; _LLSS:
++;DMV nie aufgerufen; 	xor 	ax,ax
++;DMV nie aufgerufen; 	mov 	dx,ss
++;DMV nie aufgerufen; 	ret
+ ;
+ ;	LWCOPY(pdstoff, pdstseg, psrcoff, psrcseg, numwds)
+ ;
+@@ -287,15 +287,15 @@
+ ;	LWGET(lp)
+ ;		LONG		p;
+ ;
+-_LWGET:
+-	push	bp
+-	mov		bp,sp
+-	push	es		
+-	les		bx,4[bp]
+-	mov		ax,es:[bx]
+-	pop		es
+-	pop		bp
+-	ret		#4
++;DMV nie aufgerufen; _LWGET:
++;DMV nie aufgerufen; 	push	bp
++;DMV nie aufgerufen; 	mov		bp,sp
++;DMV nie aufgerufen; 	push	es		
++;DMV nie aufgerufen; 	les		bx,4[bp]
++;DMV nie aufgerufen; 	mov		ax,es:[bx]
++;DMV nie aufgerufen; 	pop		es
++;DMV nie aufgerufen; 	pop		bp
++;DMV nie aufgerufen; 	ret		#4
+ ;
+ ;		VOID
+ ;	LWSET(lp, aword)
+--- orig/OPTIMIZE.C
++++ dmv/OPTIMIZE.C
+@@ -57,6 +57,7 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ bit_num(flag)
+ 	UWORD		flag;
+@@ -69,6 +70,7 @@
+ 	for (i=0,test=1; !(flag & test); test <<= 1,i++);
+ 	return(i);
+ }
++#endif
+ 
+         VOID
+ rc_constrain(pc, pt)
+@@ -120,6 +122,7 @@
+ 	return( (tw > tx) && (th > ty) );
+ }
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	WORD
+ mid(lo, val, hi)
+ 	WORD		lo, val, hi;
+@@ -130,6 +133,7 @@
+ 	  return(hi);
+ 	return(val);
+ }
++#endif
+ 
+ 	BYTE
+ *strscn(ps, pd, stop)
+@@ -227,6 +231,7 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	VOID
+ inf_sset(tree, obj, pstr)
+ 	LPTREE		tree;
+@@ -238,6 +243,7 @@
+ 
+ 	fs_sset(tree, obj, ADDR(pstr), &text, &txtlen);
+ }
++#endif
+ 
+ 
+ 	VOID
+@@ -253,6 +259,7 @@
+ }
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	VOID
+ inf_sget(tree, obj, pstr)
+ 	LPTREE		tree;
+@@ -261,8 +268,10 @@
+ {
+ 	fs_sget(tree, obj, ADDR(pstr));
+ }
++#endif
+ 
+ 
++#if 0	/* DMV: nie aufgerufen (spart Code, AES-_TEXT muss unter 64 KB) */
+ 	VOID
+ inf_fldset(tree, obj, testfld, testbit, truestate, falsestate)
+ 	LPTREE		tree;
+@@ -272,6 +281,7 @@
+ {
+ 	tree[obj].ob_state = (testfld & testbit) ? truestate : falsestate;
+ }
++#endif
+ 
+ 
+ 	WORD
+@@ -336,7 +346,8 @@
+ 	  {
+ 	    ptmp++;
+ 	    do_value = FALSE;
+-	    switch(*ptmp++)
++	    ptmp++;
++	    switch(ptmp[-1])
+ 	    {
+ 	      case '%':
+ 		*pdst++ = '%';

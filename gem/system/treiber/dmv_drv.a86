@@ -1,0 +1,1382 @@
+;************************************************************************
+;*  DMV_DRV.A86 - NCR Decision Mate V, einfarbiger GEM-Bildschirmtreiber *
+;*                                                                      *
+;*  Aufbau nach dem Schattenpuffer-Treiber des BBC Master 512           *
+;*  (bbm_drv.a86 aus dem FreeGEM-SDK, GPL). GEM zeichnet in einen       *
+;*  Puffer im Hauptspeicher (640x400, 1 Bit je Punkt, 32000 Byte); nach *
+;*  jedem VDI-Aufruf schreibt update_screen das beruehrte Rechteck mit  *
+;*  WDAT in die gruene Ebene des uPD7220. Gelesen wird der GDC nie.     *
+;*  Rot und Blau bleiben unberuehrt (ECODRIVE).                         *
+;*                                                                      *
+;*  Lizenz: GNU GPL wie das FreeGEM-SDK, aus dem der Rahmen stammt.     *
+;************************************************************************
+
+include externs.a86
+include dmvregs.a86
+cseg
+;
+	public	INIT_G,DINIT_G
+	public	CONCAT
+	if not GSX
+	 public	TRAN_FM
+	 public	EX_TIMV
+	endif
+	public	S_COLMAP
+	public	I_COLMAP
+	public	CONTRL, INTIN, INTOUT, PTSIN, PTSOUT
+	public	MAP_COL
+	public	graph_plane
+	public	update_screen
+;
+	extrn	entry:near		;the place to jump to if this module
+;integer array indexing equates
+	W_1	equ	word ptr 0
+	W_2	equ	word ptr 2
+	W_3	equ	word ptr 4
+	W_4	equ	word ptr 6
+	W_5	equ	word ptr 8
+	W_6	equ	word ptr 10
+	W_7	equ	word ptr 12
+	W_8	equ	word ptr 14
+	W_9	equ	word ptr 16
+	W_10	equ	word ptr 18
+;
+ibmvdi	equ 0			;leave out the old code if for retail
+pc1512	equ 	false		;PC1512 various special cases
+direct	equ	false
+;
+;--- uPD7220 auf der DMV ----------------------------------------------
+GDC_STAT	equ	0A0h	;Status lesen, Parameter schreiben
+GDC_PAR		equ	0A0h
+GDC_CMD		equ	0A1h	;Kommando schreiben
+GDC_ZOOM	equ	0A2h	;Zoom-Latch der DMV
+GS_VOLL		equ	02h	;FIFO voll
+GS_BEREIT	equ	01h	;DATA READY (Lesedaten da)
+GS_LEER		equ	04h	;FIFO leer
+GS_ZEICHNET	equ	08h	;Zeichnen laeuft
+G_BLANK		equ	0Ch	;BCTRL: Anzeige aus
+G_SHOW		equ	0Dh	;BCTRL: Anzeige an
+G_PRAM		equ	70h
+G_ZOOM		equ	46h
+G_CURS		equ	49h
+G_MASK		equ	4Ah
+G_FIGS		equ	4Ch
+G_WDAT		equ	20h	;Wort, ersetzen
+G_WDATRES	equ	22h	;Wort, Bits loeschen
+GPRAM_GRAF	equ	59h	;PRAM P3/P7: Bildmodus, 400 Zeilen
+WORTE_ZEILE	equ	40	;Worte je Bildzeile in der Ebene
+RL_MAX		equ	8	;beruehrte Rechtecke (dmvupd.a86)
+RL_LEN		equ	10	;links, oben, rechts, unten, Flaeche
+PC_MAX		equ	16	;gemerkte Pruefsummen
+PC_LEN		equ	12
+US_HOECHST	equ	32	;spaetestens nach so vielen VDI-Aufrufen uebertragen
+;
+;--- DMVSNAP (docs/DMV-Schnittstellen.md, 5a) -------------------------
+SNAP_GRAF_EIN	equ	0C702h
+SNAP_GRAF_AUS	equ	0C703h
+;
+EJECT
+;
+	jmp	entry		;if we come in from here, go to real entry
+
+;escape func 2
+; Enter Graphics Mode
+INIT_G:
+escfn2:
+	pushf
+	mov	ax,cs
+	mov	usermot+2,ax		;init the user call vectors segs
+	mov	userbut+2,ax
+	mov	usercur+2,ax
+	mov	ax,offset umotvec
+	mov	usermot,ax
+	mov	ax,offset ubutvec
+	mov	userbut,ax
+	mov	ax,offset mov_cur
+	mov	usercur,ax
+	popf
+	cmp	dispmode,0
+	jnz	escfn2_ok
+	ret
+escfn2_ok:
+	call	puffer_holen		;Schattenpuffer von DOS
+	mov	dispmode,0
+	call	clearmem		;Puffer weiss, ganzer Schirm beruehrt
+	call	gdc_grafik		;GDC in den Bildmodus
+	mov	ax,SNAP_GRAF_EIN	;DMVSNAP: ab jetzt Grafikabzuege
+	call	snap_melden
+if mouse
+	mov	bl,1
+	call	mouse_function		;initialize the mouse
+endif
+	ret
+;
+;escape func 3
+; Exit Graphics Mode
+DINIT_G:
+escfn3:
+	cmp	dispmode,0
+	jz	escfn3_ok
+	ret
+escfn3_ok:
+if mouse
+	mov	bl,2
+	call	mouse_function
+endif
+	mov	dispmode,1
+	call	gdc_text		;GDC wieder fuer die Konsole
+	mov	ax,SNAP_GRAF_AUS
+	call	snap_melden
+	mov	ah,06h			;1Ah: Konsole loescht den Schirm und
+	mov	dl,1Ah			;setzt dabei Bildanfang und PRAM neu
+	int	21h
+	mov	ax,4403h		;IOCTL 'P': Cursor und Maske zurueck
+	mov	bx,1
+	mov	cx,1
+	mov	dx,offset ioctl_p
+	int	21h
+	call	puffer_frei
+	ret
+EJECT
+;----------------------------------------------------------------------
+; Schattenpuffer: 32000 Byte (07D0h Absaetze) von DOS
+;----------------------------------------------------------------------
+puffer_holen:
+if direkt
+	cmp	band_seg,0
+else
+	cmp	graph_plane,0
+endif
+	jnz	ph_da
+	mov	ah,48h
+if direkt
+	mov	bx,BAND_PARA*num_planes+BAND_ZEILEN*5*num_planes ;Band + cp_form
+else
+	mov	bx,plane_size/16*num_planes
+endif
+	int	21h
+	jc	ph_kein
+	mov	graph_plane,ax
+if direkt
+	mov	band_seg,ax
+	add	ax,BAND_PARA*num_planes
+	mov	cp_mfdb_seg,ax
+endif
+ph_da:	ret
+ph_kein:
+	mov	dx,offset kein_speicher
+	mov	ah,9
+	int	21h
+	mov	ax,4C01h
+	int	21h
+;
+puffer_frei:
+if direkt
+	mov	band_aktiv,0
+	mov	ax,band_seg
+	mov	band_seg,0
+else
+	mov	ax,graph_plane
+endif
+	and	ax,ax
+	jz	pf_weg
+	push	es
+	mov	es,ax
+	mov	ah,49h
+	int	21h
+	pop	es
+	mov	graph_plane,0
+pf_weg:	ret
+;
+snap_melden:				;AX = C702h/C703h, alle Register bleiben
+	push	ax
+	push	bx
+	push	cx
+	push	dx
+	push	si
+	push	di
+	push	bp
+	push	ds
+	push	es
+	int	2Fh
+	pop	es
+	pop	ds
+	pop	bp
+	pop	di
+	pop	si
+	pop	dx
+	pop	cx
+	pop	bx
+	pop	ax
+	ret
+EJECT
+;----------------------------------------------------------------------
+; GDC-Grundroutinen. Vor jedem Byte wird gewartet, bis im FIFO Platz ist.
+;----------------------------------------------------------------------
+gdc_k:					;AL = Kommando
+	push	ax
+gk_w:	in	al,GDC_STAT
+	test	al,GS_VOLL
+	jnz	gk_w
+	pop	ax
+	out	GDC_CMD,al
+	ret
+;
+gdc_p:					;AL = Parameter
+	push	ax
+gp_w:	in	al,GDC_STAT
+	test	al,GS_VOLL
+	jnz	gp_w
+	pop	ax
+	out	GDC_PAR,al
+	ret
+;
+gdc_ruhe:				;warten bis FIFO leer und nichts zeichnet
+	in	al,GDC_STAT
+	test	al,GS_BEREIT		;Rest eines RDAT? abholen und verwerfen
+	jnz	gr_rest
+	and	al,GS_LEER+GS_ZEICHNET
+	cmp	al,GS_LEER
+	jnz	gdc_ruhe
+	ret
+;
+; Liefert der echte 7220 nach RDAT ein Wort mehr als angefordert (DC+1,
+; Vermutung aus ECODRIVE/DMVGRAF, nicht gemessen), bliebe es im FIFO
+; stehen und "FIFO leer" kaeme nie. Deshalb holt jedes Warten liegen
+; gebliebene Lesedaten ab. In MAME (genau DC Worte) kommt das nicht vor.
+;
+gr_rest:
+	in	al,GDC_CMD
+	jmps	gdc_ruhe
+;
+gdc_figs:				;CX = DC, Richtung 2 (nach rechts)
+	mov	al,02h
+gdc_figs_d:				;AL = Richtung
+	push	ax
+	mov	al,G_FIGS
+	call	gdc_k
+	pop	ax
+	call	gdc_p
+	mov	al,cl
+	call	gdc_p
+	mov	al,ch
+	and	al,3Fh
+	call	gdc_p
+	ret
+;
+; Bildmodus: Anzeige aus, PRAM zwei Bereiche Bildmodus, Zoom 0,
+; gruene Ebene loeschen, Anzeige an. Wie GfxInit in DMVGFX, aber nur
+; Gruen - Rot und Blau gehoeren dem, der sie belegt hat.
+;
+gdc_grafik:
+	mov	pc_anz,0		;Schirm wird neu: gemerkte Summen gelten nicht
+	mov	al,G_BLANK
+	call	gdc_k
+	mov	al,G_PRAM
+	call	gdc_k
+	mov	cx,2
+gg_pram:
+	xor	al,al
+	call	gdc_p
+	call	gdc_p
+	call	gdc_p
+	mov	al,GPRAM_GRAF
+	call	gdc_p
+	loop	gg_pram
+	call	gdc_ruhe
+	xor	al,al
+	out	GDC_ZOOM,al
+	mov	al,G_ZOOM
+	call	gdc_k
+	xor	al,al
+	call	gdc_p
+;
+; Rot und Blau loeschen, soweit ECODRIVE sie nicht belegt (INT 2Fh EC00h:
+; AL = FFh, DX Bit 1 Rot, Bit 2 Blau). Sonst bliebe dort stehen, was ein
+; aus GEM gestartetes Grafikprogramm hinterlassen hat. Auf der Mono-DMV
+; laufen die Adressen moeglicherweise in die gruene Ebene - die wird
+; darum zuletzt geloescht.
+;
+	push	ax
+	push	bx
+	push	cx
+	push	dx
+	push	si
+	push	di
+	push	bp
+	push	ds
+	push	es
+	mov	ax,0EC00h
+	xor	dx,dx
+	int	2Fh
+	cmp	al,0FFh
+	jz	gg_eco
+	xor	dx,dx
+gg_eco:	pop	es
+	pop	ds
+	pop	bp
+	pop	di
+	pop	si
+	mov	si,dx			;SI = belegte Ebenen
+	mov	ax,si
+	and	al,6
+	mov	eco_ebenen,al
+	pop	dx
+	pop	cx
+	pop	bx
+	pop	ax
+	test	si,2
+	jnz	gg_blau
+	mov	bx,4000h		;Rot
+	call	gg_eben
+gg_blau:
+	test	si,4
+	jnz	gg_gruen
+	mov	bx,8000h		;Blau
+	call	gg_eben
+	jmps	gg_gruen
+gg_eben:				;Rot/Blau: loeschen; direkt in Farbe
+if direkt and (num_planes gt 1)		;weiss (der Puffer ist der GDC)
+	jmp	ebene_fuellen
+else
+	jmp	ebene_loeschen
+endif
+gg_gruen:
+	xor	bx,bx			;Gruen
+if direkt
+	call	ebene_fuellen		;direkt: gleich weiss (sonst der Puffer)
+else
+	call	ebene_loeschen
+endif
+	mov	al,G_SHOW
+	call	gdc_k
+	call	gdc_ruhe
+	ret
+;
+; BX = Wortadresse der Ebene: 16384 Worte mit FIGS-Wiederholung loeschen
+;
+ebene_loeschen:
+	mov	al,G_CURS
+	call	gdc_k
+	mov	al,bl
+	call	gdc_p
+	mov	al,bh
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	mov	cx,3FFFh
+	call	gdc_figs
+	mov	al,G_WDATRES
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	ret
+;
+; Zurueck fuer die Konsole: Richtung rechts, DC = 0, Maske voll.
+; Den Zeichenmodus im PRAM setzt die Konsole beim Loeschen (1Ah) selbst.
+;
+gdc_text:
+	mov	pc_anz,0
+	call	gdc_ruhe
+if num_planes gt 1
+	test	eco_ebenen,2		;Farbe: Rot und Blau nicht stehen lassen
+	jnz	gt_1			;(ausser ECODRIVE belegt sie)
+	mov	bx,4000h
+	call	ebene_loeschen
+gt_1:	test	eco_ebenen,4
+	jnz	gt_2
+	mov	bx,8000h
+	call	ebene_loeschen
+gt_2:	call	gdc_ruhe
+endif
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	xor	cx,cx
+	call	gdc_figs
+	call	gdc_ruhe
+	ret
+EJECT
+;----------------------------------------------------------------------
+; update_screen: das beruehrte Rechteck in die gruene Ebene schreiben.
+;
+; Ausgerichtet auf ganze GDC-Worte (16 Punkte). Je Zeile: CURS auf die
+; Wortadresse (CURS laedt dabei auch MASK, deshalb danach MASK FFFFh),
+; FIGS Richtung 2 mit DC = 0, WDAT, dann die Bytes des Puffers mit
+; umgedrehter Bitfolge: im Puffer ist Bit 7 der linke Punkt, beim GDC
+; Bit 0. Byte 0 des Puffers wird das niedrige Byte des Wortes - das
+; WDAT-Wort kommt niedriges Byte zuerst, also einfach der Reihe nach.
+;----------------------------------------------------------------------
+update_screen:
+if mouse
+;
+; GEMVDI ruft den Treiber fuer manche Arbeitsstationen mit einer Kopie
+; des Datensegments auf (beim Desktop: Text, Symbole, Rahmen beim
+; Ziehen). Die Maus lebt im Datensegment, in dem sie eingerichtet
+; wurde - sonst rechnet die Abfrage mit der Zeigerstellung der Kopie
+; und meldet dem AES Unsinn (Befund rfka01: beim Ziehen eines Symbols
+; springt der Zeiger nach dem ersten Halt nach 0/0).
+;
+	push	ds
+	mov	ds,k806_ds
+	call	k806_abfrage		;K230/K231: Maus hier abfragen (K235:
+	call	zeiger_nach		;dort ist meist schon alles abgeholt)
+	pop	ds
+endif
+if direkt
+;
+; Direkt: Band zurueck in den GDC, dann den im Interrupt gemerkten
+; Zeigerstand nachzeichnen.
+;
+	call	band_flush
+	cmp	dz_neu,0
+	jz	us_d1
+	mov	dz_neu,0
+	mov	bx,dz_x
+	mov	cx,dz_y
+	push	cs
+	call	MOV_CUR
+	call	band_flush
+us_d1:	ret
+endif
+;
+; Nicht nach jedem VDI-Aufruf uebertragen, sondern wenn das Programm
+; auf Eingaben schaut (das AES fragt im Leerlauf dauernd die Tastatur
+; ab, op 31, und mindestens bei jedem zehnten AES-Aufruf), spaetestens
+; nach US_HOECHST Aufrufen. Beim Ziehen eines Rahmens loescht das AES
+; ihn und zeichnet ihn sofort wieder, immer im Kreis, auch ohne
+; Bewegung - so kommt nur der fertige Rahmen auf den Schirm, einmal.
+;
+	mov	ax,CONTRL
+	cmp	ax,31			;String eingeben (Tastatur)
+	jz	flush
+	cmp	ax,28			;Locator, Valuator, Choice
+	jb	us_zaehl
+	cmp	ax,30
+	jbe	flush
+	cmp	ax,124			;Maus abfragen
+	jz	flush
+	cmp	ax,128			;Shift-Tasten abfragen
+	jz	flush
+	cmp	ax,5			;Escapes (Text, Hardcopy, ...)
+	jz	flush
+us_zaehl:
+	inc	us_aufrufe
+	cmp	us_aufrufe,US_HOECHST
+	jae	flush
+	ret
+;
+; flush: alle beruehrten Rechtecke uebertragen.
+;
+flush:
+	mov	us_aufrufe,0
+	cmp	rl_anz,0
+	jnz	fl_los
+	ret
+fl_los:	push	ds			;alles hier liegt im Codesegment
+	push	es
+	push	si
+	push	di
+	push	cs
+	pop	ds
+	pushf
+	cli
+	mov	cx,rl_anz		;Liste abholen, unter CLI
+	mov	fl_anz,cx
+	mov	ax,cx
+	shl	ax,1
+	shl	ax,1
+	add	cx,ax			;Worte = Eintraege * 5
+	push	ds
+	pop	es
+	mov	si,offset rl_tab
+	mov	di,offset fl_tab
+	cld
+	rep	movsw
+	mov	rl_anz,0
+	popf
+	mov	bx,offset fl_tab
+fl_naechst:
+	push	bx
+	mov	ax,0[bx]
+	mov	cx,4[bx]
+	mov	dx,6[bx]
+	mov	bx,2[bx]
+	call	rechteck
+	pop	bx
+	add	bx,RL_LEN
+	dec	fl_anz
+	jnz	fl_naechst
+	pop	di
+	pop	si
+	pop	es
+	pop	ds
+	ret
+;
+; rechteck: AX links, BX oben, CX rechts, DX unten (schon beschnitten).
+; Breite Rechtecke zeilenweise (Richtung 2), schmale hohe spaltenweise
+; (Richtung 0) - je Zeile oder Spalte kostet das Einstellen etwa so
+; viel wie zwoelf Datenbytes.
+;
+rechteck:
+	cmp	ax,cx
+	jle	re_1
+	ret
+re_1:	cmp	bx,dx
+	jle	re_2
+	ret
+re_2:	mov	si,cx			;SI = rechts
+	mov	cl,4
+	shr	ax,cl			;AX = erstes Wort
+	shr	si,cl			;SI = letztes Wort
+	mov	re_fw,ax
+	mov	re_lw,si
+	mov	re_t,bx
+	mov	re_b,dx
+	sub	si,ax
+	inc	si
+	mov	nworte,si		;Worte je Zeile
+	sub	dx,bx
+	inc	dx
+	mov	zeilen,dx		;Zeilen
+	push	ax
+	mov	ax,bx
+	mov	cx,WORTE_ZEILE
+	mul	cx			;AX = oben * 40
+	pop	cx
+	add	ax,cx
+	mov	di,ax			;DI = Wortadresse im GDC
+	shl	ax,1
+	mov	si,ax			;SI = Byte im Puffer (80 Byte je Zeile)
+	mov	es,graph_plane
+if not direkt
+	call	pc_pruefen		;CF = 1: steht schon so auf dem Schirm
+	jnc	re_3
+	ret
+endif
+re_3:
+if num_planes gt 1
+;
+; Farbe: dasselbe Stueck aus jeder Ebene des Puffers in die passende
+; Ebene der DMV (Puffer-Ebene 0/1/2 = Gruen/Rot/Blau, GDC-Wortadresse
+; 0/4000h/8000h). Was ECODRIVE belegt, bleibt unberuehrt.
+;
+	mov	ax,nworte
+	mov	re_nw,ax
+	mov	ax,zeilen
+	mov	re_zl,ax
+	mov	re_di,di
+	mov	re_si,si
+	mov	ax,re_nw		;schmale hohe Stuecke (Rahmenkanten):
+	cmp	ax,4			;spaltenweise, Ebene fuer Ebene
+	ja	re_zw
+	shl	ax,1
+	cmp	re_zl,ax
+	jbe	re_zw
+	jmp	re_ebweise
+;
+; Sonst Zeile fuer Zeile, je Zeile alle Ebenen: die Zeile steht sofort
+; in ihrer Farbe (vorher dreimal sichtbar ueberstrichen, Befund rfka01).
+;
+re_zw:	mov	re_ebene,0
+re_ze:	mov	bx,re_ebene
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jnz	re_zew
+	shl	bx,1
+	mov	ax,eb_seg[bx]
+	add	ax,graph_plane
+	mov	es,ax
+	mov	di,re_di
+	add	di,eb_gdc[bx]
+	mov	si,re_si
+	mov	ax,re_nw
+	mov	nworte,ax
+	mov	zeilen,1
+	call	re_eine
+re_zew:	inc	re_ebene
+	cmp	re_ebene,num_planes
+	jb	re_ze
+	add	re_si,bytes_line
+	add	re_di,WORTE_ZEILE
+	dec	re_zl
+	jnz	re_zw
+	ret
+re_ebweise:
+	mov	re_ebene,0
+re_eb:	mov	bx,re_ebene
+	mov	al,eb_eco[bx]
+	test	al,eco_ebenen
+	jnz	re_ebw
+	shl	bx,1
+	mov	ax,eb_seg[bx]		;Abstand der Ebene im Puffer
+	add	ax,graph_plane
+	mov	es,ax
+	mov	di,re_di
+	add	di,eb_gdc[bx]
+	mov	si,re_si
+	mov	ax,re_nw
+	mov	nworte,ax
+	mov	ax,re_zl
+	mov	zeilen,ax
+	call	re_eine
+re_ebw:	inc	re_ebene
+	cmp	re_ebene,num_planes
+	jb	re_eb
+	ret
+endif
+re_eine:
+	mov	bx,offset umkehr
+	mov	ax,nworte		;spaltenweise nur fuer schmale, hohe
+	cmp	ax,4			;Stuecke (Rahmenkanten); bei breiten
+	ja	us_zeile		;spart es wenig und sieht ungewohnt aus
+	shl	ax,1			;(Befund rfka01)
+	cmp	zeilen,ax
+	ja	spalten
+us_zeile:
+	mov	al,G_CURS
+	call	gdc_k
+	mov	ax,di
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	xor	cx,cx			;DC = 0: jedes Wort einmal (DC+1 wiederholt
+	call	gdc_figs		;nur das ERSTE Wort, danach ist DC wieder 0)
+	mov	al,G_WDAT
+	call	gdc_k
+	mov	cx,nworte
+	shl	cx,1			;Bytes
+	push	si
+us_byte:
+	mov	al,es:[si]
+	inc	si
+	xlat	umkehr
+	mov	ah,al
+us_w:	in	al,GDC_STAT
+	test	al,GS_VOLL
+	jnz	us_w
+	mov	al,ah
+	out	GDC_PAR,al
+	loop	us_byte
+	pop	si
+	add	si,bytes_line
+	add	di,WORTE_ZEILE
+	dec	zeilen
+	jnz	us_zeile
+	ret
+;
+; Spaltenweise. Richtung 0 geht um PITCH weiter, und die steht beim
+; Umschalten auf Grafik noch auf den 80 Worten des Zeichenbetriebs -
+; also zwei Bildzeilen. Darum je Spalte zwei Laeufe: gerade Zeilen,
+; dann ungerade. (Das GD-Bit wuerde die PITCH halbieren, ist aber nur
+; in MAME belegt; auf PITCH 80 verlassen wir uns wie die Dokumentation.)
+;
+spalten:
+sp_wort:
+	push	di
+	push	si
+	mov	cx,zeilen
+	inc	cx
+	shr	cx,1			;gerade Zeilen: (Zeilen + 1) / 2
+	call	sp_lauf
+	pop	si
+	pop	di
+	mov	cx,zeilen
+	shr	cx,1			;ungerade Zeilen
+	jcxz	sp_weiter
+	push	di
+	push	si
+	add	di,WORTE_ZEILE
+	add	si,bytes_line
+	call	sp_lauf
+	pop	si
+	pop	di
+sp_weiter:
+	inc	di
+	add	si,2
+	dec	nworte
+	jnz	sp_wort
+	ret
+;
+; sp_lauf: CX Worte ab DI (GDC) / SI (Puffer), jede zweite Zeile
+;
+sp_lauf:
+	push	cx
+	mov	al,G_CURS
+	call	gdc_k
+	mov	ax,di
+	call	gdc_p
+	mov	al,ah
+	call	gdc_p
+	xor	al,al
+	call	gdc_p
+	mov	al,G_MASK
+	call	gdc_k
+	mov	al,0FFh
+	call	gdc_p
+	call	gdc_p
+	xor	cx,cx
+	xor	al,al			;Richtung 0: nach unten
+	call	gdc_figs_d
+	mov	al,G_WDAT
+	call	gdc_k
+	pop	cx
+spl_w:	mov	al,es:[si]
+	xlat	umkehr
+	mov	ah,al
+spl_1:	in	al,GDC_STAT
+	test	al,GS_VOLL
+	jnz	spl_1
+	mov	al,ah
+	out	GDC_PAR,al
+	mov	al,es:1[si]
+	xlat	umkehr
+	mov	ah,al
+spl_2:	in	al,GDC_STAT
+	test	al,GS_VOLL
+	jnz	spl_2
+	mov	al,ah
+	out	GDC_PAR,al
+	add	si,2*bytes_line
+	loop	spl_w
+	ret
+;
+; Pruefsummen der zuletzt uebertragenen Rechtecke. Das AES loescht beim
+; Ziehen den Rahmen und zeichnet ihn sofort wieder, auch wenn sich
+; nichts bewegt; dann steht genau das schon auf dem Schirm. Ein
+; Rechteck wird uebersprungen, wenn es mit denselben Wortgrenzen und
+; derselben Pruefsumme schon einmal uebertragen wurde und seitdem keine
+; andere Uebertragung hineingeschrieben hat (die loescht den Eintrag).
+;
+; pc_pruefen: re_fw/re_lw/re_t/re_b, SI = Pufferbyte, ES = Puffer.
+; CF = 1: ueberspringen. Sonst ist das Rechteck als uebertragen
+; eingetragen (der Aufrufer uebertraegt es gleich). SI, DI bleiben.
+;
+pc_pruefen:
+	push	si
+	push	di
+	mov	ax,re_fw
+	mov	bx,re_lw
+	mov	cx,re_t
+	mov	dx,re_b
+	call	pc_summe
+	mov	re_s1,ax
+	mov	re_s2,dx
+	mov	bx,offset pc_tab	;schon so uebertragen?
+	mov	cx,pc_anz
+	jcxz	pp_neu
+pp_such:
+	mov	ax,re_fw
+	cmp	ax,0[bx]
+	jnz	pp_n
+	mov	ax,re_lw
+	cmp	ax,2[bx]
+	jnz	pp_n
+	mov	ax,re_t
+	cmp	ax,4[bx]
+	jnz	pp_n
+	mov	ax,re_b
+	cmp	ax,6[bx]
+	jnz	pp_n
+	mov	ax,re_s1
+	cmp	ax,8[bx]
+	jnz	pp_n
+	mov	ax,re_s2
+	cmp	ax,10[bx]
+	jnz	pp_n
+	stc				;ja: nichts zu tun
+	jmp	pp_raus
+pp_n:	add	bx,PC_LEN
+	loop	pp_such
+;
+; nein. Eintraege, in die diese Uebertragung hineinschreibt, gelten nur
+; weiter, wenn ihr Bereich im Puffer noch genau so aussieht wie damals -
+; dann schreibt sie dort dasselbe hin, was schon dasteht.
+;
+pp_neu:	mov	bx,offset pc_tab
+	xor	di,di			;DI = Index
+pp_l:	cmp	di,pc_anz
+	jb	pp_l1
+	jmp	pp_ein
+pp_l1:	mov	ax,2[bx]		;Eintrag.lw < fw: daneben
+	cmp	ax,re_fw
+	jl	pp_bleibt
+	mov	ax,0[bx]		;Eintrag.fw > lw
+	cmp	ax,re_lw
+	jg	pp_bleibt
+	mov	ax,6[bx]		;Eintrag.b < t
+	cmp	ax,re_t
+	jl	pp_bleibt
+	mov	ax,4[bx]		;Eintrag.t > b
+	cmp	ax,re_b
+	jg	pp_bleibt
+	push	bx
+	mov	ax,0[bx]
+	mov	cx,4[bx]
+	mov	dx,6[bx]
+	mov	bx,2[bx]
+	call	pc_summe
+	pop	bx
+	cmp	ax,8[bx]
+	jnz	pp_weg
+	cmp	dx,10[bx]
+	jz	pp_bleibt
+pp_weg:	dec	pc_anz			;ueberlappt: letzten hierher kopieren
+	mov	ax,pc_anz
+	mov	cx,PC_LEN
+	mul	cx
+	add	ax,offset pc_tab
+	push	si
+	push	di
+	push	es
+	push	ds
+	pop	es
+	mov	si,ax
+	mov	di,bx
+	mov	cx,PC_LEN / 2
+	cld
+	rep	movsw
+	pop	es
+	pop	di
+	pop	si
+	jmp	pp_l			;denselben Platz noch einmal pruefen
+pp_bleibt:
+	inc	di
+	add	bx,PC_LEN
+	jmp	pp_l
+pp_ein:	mov	ax,pc_anz		;eintragen; voll: reihum ueberschreiben
+	cmp	ax,PC_MAX
+	jb	pp_e1
+	mov	ax,pc_rund
+	inc	pc_rund
+	cmp	pc_rund,PC_MAX
+	jb	pp_e2
+	mov	pc_rund,0
+	jmps	pp_e2
+pp_e1:	inc	pc_anz
+pp_e2:	mov	cx,PC_LEN
+	mul	cx
+	add	ax,offset pc_tab
+	mov	bx,ax
+	mov	ax,re_fw
+	mov	0[bx],ax
+	mov	ax,re_lw
+	mov	2[bx],ax
+	mov	ax,re_t
+	mov	4[bx],ax
+	mov	ax,re_b
+	mov	6[bx],ax
+	mov	ax,re_s1
+	mov	8[bx],ax
+	mov	ax,re_s2
+	mov	10[bx],ax
+	clc
+pp_raus:
+	pop	di
+	pop	si
+	ret
+;
+; pc_summe: AX erstes Wort, BX letztes Wort, CX oben, DX unten.
+; Fletcher-Summe ueber den Puffer: AX = Summe, DX = Summe der Summen.
+; Farbe: ueber alle Ebenen, zwischen den Ebenen gedreht, damit z.B. ein
+; Wechsel von Rot nach Blau die Summe aendert.
+;
+pc_summe:
+if num_planes gt 1
+	push	es
+	mov	ps_fw,ax
+	mov	ps_lw,bx
+	mov	ps_t,cx
+	mov	ps_b,dx
+	mov	ps_s1,0
+	mov	ps_s2,0
+	mov	ps_eb,0
+ps_eb_l:
+	mov	bx,ps_eb
+	shl	bx,1
+	mov	ax,eb_seg[bx]
+	add	ax,graph_plane
+	mov	es,ax
+	mov	ax,ps_fw
+	mov	bx,ps_lw
+	mov	cx,ps_t
+	mov	dx,ps_b
+	call	pc_summe1
+	mov	cl,5
+	rol	ps_s1,cl
+	rol	ps_s2,cl
+	add	ps_s1,ax
+	add	ps_s2,dx
+	inc	ps_eb
+	cmp	ps_eb,num_planes
+	jb	ps_eb_l
+	mov	ax,ps_s1
+	mov	dx,ps_s2
+	pop	es
+	ret
+endif
+pc_summe1:				;eine Ebene, ES
+	push	si
+	push	bp
+	sub	bx,ax
+	inc	bx			;BX = Worte je Zeile
+	sub	dx,cx
+	inc	dx
+	mov	bp,dx			;BP = Zeilen
+	shl	ax,1
+	push	ax
+	mov	ax,cx
+	mov	cx,bytes_line
+	mul	cx
+	pop	si
+	add	si,ax			;SI = Pufferbyte
+	xor	ax,ax
+	xor	dx,dx
+ps_z:	push	si
+	mov	cx,bx
+ps_w:	add	ax,es:[si]
+	add	dx,ax
+	add	si,2
+	loop	ps_w
+	pop	si
+	add	si,bytes_line
+	dec	bp
+	jnz	ps_z
+	pop	bp
+	pop	si
+	ret
+EJECT
+;****************************************************************
+;I_COLMAP							*	
+;	ENTRY	                                        	*
+;		INTIN[0] = color index				*
+;		INTIN[1] = req or actual flag			*
+;								*
+;	EXIT	                             			*
+;		INTOUT[0] = color index				*
+;		INTOUT[1] = RED					*
+;		INTOUT[2] = GRN					*
+;		INTOUT[3] = BLU					*
+;								*
+;	Reg. Used. AX, BX, CX, DX, DI				*
+;								*
+;****************************************************************
+I_COLMAP:
+	mov	bx, INTIN		;check if the index is in range of dev
+	cmp	bx, 0
+	jge	i_colmap_chkix
+	jmps	i_colmap_badix
+i_colmap_chkix:
+	cmp	bx, num_colors-1	;test if index is too high
+	jle	i_colmap_ixok
+	jmps	i_colmap_badix
+i_colmap_ixok:
+	shl	bx, 1
+	mov	bx, MAP_COL[bx]
+	mov	di, bx			; di = ptr to act/req col tbls
+	shl	di, 1
+	shl	di, 1
+	add	di, bx
+	add	di, bx			; mpy ix by 6 to point into table
+	mov	si, offset INTOUT+2
+	mov	cx, 3
+	mov	INTOUT, bx		; return the color index
+	mov	bx, offset req_col_tbl
+	test	INTIN+2, 0ffffh		; if != 0 then return actual values
+	jz	i_colmap_load
+	mov	bx, offset act_col_tbl
+i_colmap_load:
+	mov	ax, [bx+di]
+	mov	[si], ax
+	add	di, 2
+	add	si, 2
+	loop	i_colmap_load
+	ret
+i_colmap_badix:
+	mov	INTOUT, -1
+	ret	
+EJECT
+;****************************************************************
+;S_COLMAP							*	
+;	ENTRY	                                        	*
+;		INTIN[0] = color index				*
+;		INTIN[1] = RED 0 - 1000				*
+;		INTIN[1] = GRN 0 - 1000				*
+;		INTIN[1] = BLU 0 - 1000				*
+;								*
+;	EXIT	                             			*
+;		                           			*
+;								*
+;	Reg. Used. AX, BX, CX, DX, DI				*
+;								*
+;****************************************************************
+S_COLMAP:
+	mov	bx, INTIN		;check if the index is in range of dev
+	cmp	bx, 0
+	jge	s_colmap_chkix
+	jmp	s_colmap_exit
+s_colmap_chkix:
+	cmp	bx, num_colors-1	;test if index is too high
+	jle	s_colmap_ixok
+	jmp	s_colmap_exit
+s_colmap_ixok:
+	shl	bx, 1
+	mov	bx, MAP_COL[bx]
+	mov	di, bx			; di = ptr to act/req col tbls
+	shl	di, 1
+	shl	di, 1
+	add	di, bx
+	add	di, bx			; mpy ix by 6 to point into table
+	mov	dx, INTIN+2		; get the red value
+	call	s_colmap_val
+	mov	dx, INTIN+4		; get the grn value
+	call	s_colmap_val
+	mov	dx, INTIN+6		; get the blu values 
+	call	s_colmap_val
+s_colmap_exit:
+	ret
+; 
+s_colmap_val:
+	mov	req_col_tbl[di], dx	; save the requested value
+	add	di, 2			; move to the next value 
+	ret
+
+	if not GSX
+
+;****************************************************************
+;TRAN_FM							*	
+;	ENTRY	                                        	*
+;		                                     		*
+;								*
+;	EXIT	                             			*
+;		                           			*
+;								*
+;	Reg. Used. AX, BX, CX, DX, DI				*
+;								*
+;****************************************************************
+TRAN_FM:
+	push	bp	
+	push	es
+	push	ds
+	les	di,contrl_ptr
+	mov	ax, es: word ptr 14[di]
+	mov	bx, es: word ptr 16[di]		; get smfdb pointer
+	mov	dx, es: word ptr 18[di]
+	mov	bp, es: word ptr 20[di]		; get dmfdb pointer
+	mov	es, bx
+	mov	di, ax				; set es:di to it
+	mov	ax, es: word ptr 12[di]		; get num of planes in source
+; xform n to n planes
+	push	ax				; save the plane count
+	call	calc_src_form
+	call	calc_des_form
+	call	calc_seg_off
+	pop	bx				; get the plane count back
+col_to_col_lp:
+	push	si
+	push	di
+	push	bx
+	push	cx
+col_to_col_loop:
+	lodsw
+if not byte_swap
+	xchg	ah,al
+endif
+if rev_vid
+	not	ax
+endif
+	stosw
+	loop	col_to_col_loop
+	pop	cx
+	pop	bx
+	pop	di
+	pop	si
+	call	tran_next_seg
+	dec	bx
+	jnz	col_to_col_lp
+	pop	ds
+	pop	es
+	pop	bp
+	ret
+tran_next_seg:
+	push	cx
+	mov	ax, cx
+	mov	cl, 3
+	shr	ax, cl			;get the segment increment
+	mov	bp, es
+	add	bp, ax
+	mov	es, bp
+	mov	bp, ds
+	add	bp, ax
+	mov	ds, bp
+	pop	cx
+	mov	ax, cx			;get the byte increment
+	and	ax, 0007h
+	shl	ax, 1
+	add	si, ax
+	add	di, ax
+	ret
+;
+calc_seg_off:
+	mov	bp, cx				; find the next seg
+	shr	bp,1
+	shr	bp,1
+	shr	bp,1
+	mov	dx, cx
+	shl	dx, 1
+	and	dx, 000fh			; find the incremental offset
+;	mov	bx,num_planes
+	ret
+;
+calc_des_form:
+	mov	ds, bp
+	mov	si, dx				; load dmfdb pointer
+	not	bx
+	and	bx,1				; invert format
+	mov	10[si],bx			; toggle dest form
+	mov	ax, es: word ptr 2[di]		; get source ptr seg
+	mov	di, es: word ptr [di]		; offset
+	mov	es, ax
+	mov	ax, 2[si]
+	mov	si, [si]			; get dest ptr seg,offset
+	mov	ds, ax
+	xchg	si,di				; swap pointers
+	mov	ax, es
+	mov	dx, ds
+	mov	es, dx
+	mov	ds, ax
+	ret
+;
+calc_src_form:
+	mov	bx, es: word ptr 10[di]		; get the format flag
+	mov	ax, es: word ptr 8[di]		; get the width in words
+	mov	cx, es: word ptr 6[di]		; get the height in pixels
+	push	dx
+	mul	cx
+	pop	dx
+	mov	cx, ax				; cx = word count
+	and	bx,bx				; if bx = 0 then dev spec form
+	ret
+
+EJECT
+;****************************************************************
+;EX_TIMV							*	
+;	ENTRY	                                        	*
+;		CONTRL 7,8 = NEW VEC                            *
+;	EXIT	                             			*
+;		                           			*
+;		CONTRL 9,10 = OLD VEC				*
+;               INTOUT [0] = TIMER TICK COUNT IN MILLISECS	*
+;								*
+;****************************************************************
+EX_TIMV:
+	pushf
+	cli
+	push	es
+	push	ds
+	les	di,contrl_ptr
+	xor	ax,ax
+	mov	ds,ax
+	mov	si,4 * 1ch		;setup the offset to timer int vector
+	mov	ax,[si]
+	mov	es:word ptr 18[di],ax	;save old timer vector
+	mov	ax,2[si]
+	mov	es:word ptr 20[di],ax
+	mov	ax, es:word ptr 14[di]
+	mov	[si],ax
+	mov	ax, es:word ptr 16[di]
+	mov	2[si],ax
+	pop	ds
+	pop	es
+	popf
+	mov	ax,1
+	mov	CONTRL+8,ax		; flag that data is to be returned 
+	mov	ax, 55		; DMV: 18,2 Ticks je Sekunde (K235)
+	mov	INTOUT, ax		; return the millisec/tick count 
+	ret
+
+	endif
+
+;****************************************************************
+;CONCAT 							*	
+;	ENTRY	Reg. BX - X-coordinate (dev. coord.)		*
+;		Reg. AX - Y-coordinate (dev. coord.)		*
+;								*
+;	EXIT	Reg. DI - Physical address			*
+;		Reg. BL - Byte index				*	
+;								*
+;	Reg. Used. AX, BX, CX, DX, DI				*
+;								*
+;****************************************************************
+concat:
+	mov	cx, bytes_line
+	mul	cx			;AX = start of row
+	and	bx, 03ffh		;mask off 10 lsb for x-coord.
+	mov	di, bx
+	and	bx, 7			;BX = position within byte
+	mov	cl, 3
+	shr	di, cl			;DI = offset of byte
+	add	di, ax
+	ret
+
+EJECT
+graph_plane	dw	0		;Segment des Schattenpuffers (cseg)
+;
+; Auch die Verwaltung der Uebertragung liegt im Codesegment: GEMVDI ruft
+; den Treiber je nach Arbeitsstation mit verschiedenen Datensegmenten
+; auf (AX beim Eintritt in muentry), der Schirm ist aber nur einmal da.
+;
+us_aufrufe	dw	0		;VDI-Aufrufe seit der letzten Uebertragung
+fl_anz		dw	0
+eco_ebenen	db	0		;von ECODRIVE belegt: Bit 1 Rot, Bit 2 Blau
+if num_planes gt 1
+re_nw		dw	0
+re_zl		dw	0
+re_di		dw	0
+re_si		dw	0
+re_ebene	dw	0
+ps_fw		dw	0
+ps_lw		dw	0
+ps_t		dw	0
+ps_b		dw	0
+ps_s1		dw	0
+ps_s2		dw	0
+ps_eb		dw	0
+eb_seg		dw	0, next_plane, 2 * next_plane	;Ebenen im Puffer (Paragraphen)
+eb_gdc		dw	0, 4000h, 8000h		;Gruen, Rot, Blau im GDC
+eb_eco		db	0, 2, 4			;ECODRIVE-Bit der Ebene
+endif
+nworte		dw	0
+zeilen		dw	0
+re_fw		dw	0
+re_lw		dw	0
+re_t		dw	0
+re_b		dw	0
+re_s1		dw	0
+re_s2		dw	0
+pc_anz		dw	0
+pc_rund		dw	0
+pc_tab		rw	PC_MAX * PC_LEN / 2
+fl_tab		rw	RL_MAX * RL_LEN / 2
+; Bitumkehr: im Puffer ist Bit 7 der linke Punkt, beim uPD7220 Bit 0
+umkehr		rb	0
+		db	000h,080h,040h,0C0h,020h,0A0h,060h,0E0h,010h,090h,050h,0D0h,030h,0B0h,070h,0F0h
+		db	008h,088h,048h,0C8h,028h,0A8h,068h,0E8h,018h,098h,058h,0D8h,038h,0B8h,078h,0F8h
+		db	004h,084h,044h,0C4h,024h,0A4h,064h,0E4h,014h,094h,054h,0D4h,034h,0B4h,074h,0F4h
+		db	00Ch,08Ch,04Ch,0CCh,02Ch,0ACh,06Ch,0ECh,01Ch,09Ch,05Ch,0DCh,03Ch,0BCh,07Ch,0FCh
+		db	002h,082h,042h,0C2h,022h,0A2h,062h,0E2h,012h,092h,052h,0D2h,032h,0B2h,072h,0F2h
+		db	00Ah,08Ah,04Ah,0CAh,02Ah,0AAh,06Ah,0EAh,01Ah,09Ah,05Ah,0DAh,03Ah,0BAh,07Ah,0FAh
+		db	006h,086h,046h,0C6h,026h,0A6h,066h,0E6h,016h,096h,056h,0D6h,036h,0B6h,076h,0F6h
+		db	00Eh,08Eh,04Eh,0CEh,02Eh,0AEh,06Eh,0EEh,01Eh,09Eh,05Eh,0DEh,03Eh,0BEh,07Eh,0FEh
+		db	001h,081h,041h,0C1h,021h,0A1h,061h,0E1h,011h,091h,051h,0D1h,031h,0B1h,071h,0F1h
+		db	009h,089h,049h,0C9h,029h,0A9h,069h,0E9h,019h,099h,059h,0D9h,039h,0B9h,079h,0F9h
+		db	005h,085h,045h,0C5h,025h,0A5h,065h,0E5h,015h,095h,055h,0D5h,035h,0B5h,075h,0F5h
+		db	00Dh,08Dh,04Dh,0CDh,02Dh,0ADh,06Dh,0EDh,01Dh,09Dh,05Dh,0DDh,03Dh,0BDh,07Dh,0FDh
+		db	003h,083h,043h,0C3h,023h,0A3h,063h,0E3h,013h,093h,053h,0D3h,033h,0B3h,073h,0F3h
+		db	00Bh,08Bh,04Bh,0CBh,02Bh,0ABh,06Bh,0EBh,01Bh,09Bh,05Bh,0DBh,03Bh,0BBh,07Bh,0FBh
+		db	007h,087h,047h,0C7h,027h,0A7h,067h,0E7h,017h,097h,057h,0D7h,037h,0B7h,077h,0F7h
+		db	00Fh,08Fh,04Fh,0CFh,02Fh,0AFh,06Fh,0EFh,01Fh,09Fh,05Fh,0DFh,03Fh,0BFh,07Fh,0FFh
+;
+EJECT
+include	dmvmdvsp.a86
+include dmvupd.a86
+if direkt
+include dmvdir.a86
+endif
+if mouse
+cseg
+include dmvmouse.a86
+endif
+cseg
+include monmmre1.a86
+include monmmre2.a86
+dseg
+include dmvdev.a86
+dispmode	dw	1
+mode_save	db	0
+if num_planes gt 1
+;
+; Farbe. Im Puffer steht je Punkt das Gegenteil des Pixelwerts (wie beim
+; Mono-Treiber: Wert 0 = alle Bits gesetzt = weiss). Puffer-Ebene 0/1/2
+; geht nach Gruen/Rot/Blau, also Bildwert = G + 2R + 4B und
+; MAP_COL = 7 - Bildwert.
+;
+act_col_tbl	dw	1000, 1000, 1000	;0 weiss
+		dw	   0,    0,    0	;1 schwarz
+		dw	1000,    0,    0	;2 rot
+		dw	   0, 1000,    0	;3 gruen
+		dw	   0,    0, 1000	;4 blau
+		dw	   0, 1000, 1000	;5 cyan
+		dw	1000, 1000,    0	;6 gelb
+		dw	1000,    0, 1000	;7 magenta
+req_col_tbl	dw	1000, 1000, 1000
+		dw	   0,    0,    0
+		dw	1000,    0,    0
+		dw	   0, 1000,    0
+		dw	   0,    0, 1000
+		dw	   0, 1000, 1000
+		dw	1000, 1000,    0
+		dw	1000,    0, 1000
+MAP_COL		dw	0, 7, 5, 6, 3, 2, 4, 1	;weiss schwarz rot gruen blau cyan gelb magenta
+		dw	0, 7, 5, 6, 3, 2, 4, 1	;8-15 wie 0-7
+else
+if not rev_vid
+act_col_tbl	dw	   0,    0,    0	;black
+		dw	1000, 1000, 1000	;white
+req_col_tbl	dw	   0,    0,    0	;black
+		dw	1000, 1000, 1000	;white
+else
+act_col_tbl	dw	1000, 1000, 1000	;white
+		dw	   0,    0,    0	;black
+req_col_tbl	dw	1000, 1000, 1000	;white
+		dw	   0,    0,    0
+endif
+MAP_COL		dw	0
+		dw	1		;red
+		dw	1		;green
+		dw	1		;blue
+		dw	1		;cyan
+		dw	1		;yellow
+		dw	1		;magenta
+		dw	1		;white
+		dw	1
+		dw	1
+		dw	1
+		dw	1
+		dw	1
+		dw	1
+		dw	1
+		dw	1
+endif
+ioctl_p		db	'P'
+if num_planes gt 1
+kein_speicher	db	'GEM: kein Speicher fuer den Bildpuffer (96000 Byte)',13,10,'$'
+else
+kein_speicher	db	'GEM: kein Speicher fuer den Bildpuffer (32000 Byte)',13,10,'$'
+endif
+;
+
+CONTRL          rw      CONTRL_SIZE
+INTIN           rw      INTIN_SIZE
+PTSOUT          rw      PTSOUT_SIZE
+		include	date.a86
+		db ' NCR DMV mono driver '
+		include copyrt.a86
+		rs offset PTSIN + 2 * PTSIN_SIZE + 4 - offset $
+
+INTOUT		rw INTOUT_SIZE

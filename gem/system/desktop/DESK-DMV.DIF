@@ -1,0 +1,335 @@
+--- orig/DESK1.C
++++ dmv/DESK1.C
+@@ -22,7 +22,7 @@
+ 	wind_get(w_id, WF_WXYWH, &rc.g_x, &rc.g_y, &rc.g_w, &rc.g_h);
+ 	if (close) wind_close(w_id);
+ 
+-	graf_shrinkbox(xicon, yicon, G.g_wicon, G.g_hicon,
++	if (G.g_anim) graf_shrinkbox(xicon, yicon, G.g_wicon, G.g_hicon,
+ 			rc.g_x, rc.g_y, rc.g_w, rc.g_h);
+ }
+ 
+--- orig/DESKAPP.H
++++ dmv/DESKAPP.H
+@@ -150,5 +150,6 @@
+ 	WORD	cdtfm_save;
+ 	WORD    cdetd_save;                     /* BALJ - det. drives   */
+ 	WORD    cdetn_save;                     /* BALJ - det. network  */
++	WORD	canim_save;			/* DMV - Fenster-Animation */
+ 	WSAVE	win_save[4];
+ } CSAVE;
+--- orig/DESKAPP1.C
++++ dmv/DESKAPP1.C
+@@ -145,8 +145,9 @@
+ 	UWORD		temp;
+ 	
+ 	temp = 0x0;
+-	temp |= hex_dig(*pcurr++) << 4;
+-	temp |= hex_dig(*pcurr++);
++	temp |= hex_dig(pcurr[0]) << 4;
++	temp |= hex_dig(pcurr[1]);
++	pcurr += 2;
+ 	if (temp == 0x00ff) temp = NIL;
+ 	*pwd = temp;
+ 	return(	pcurr );
+--- orig/DESKAPP2.C
++++ dmv/DESKAPP2.C
+@@ -424,6 +424,8 @@
+ 			G.g_cnxsave.cdetd_save = ( (envr & 0x04) == 0);
+ 			G.g_detdrives = G.g_cnxsave.cdetd_save;
+ 			G.g_probedrives = G.g_cnxsave.cdetn_save;
++			G.g_cnxsave.canim_save = ( (envr & 0x10) == 0);
++			G.g_anim = G.g_cnxsave.canim_save;
+ 			break;
+ 	    }
+ 	  }
+--- orig/DESKAPP3.C
++++ dmv/DESKAPP3.C
+@@ -74,6 +74,7 @@
+ 	envr  = 0;
+ 	envr |= (G.g_cnxsave.cdetd_save) ? 0x00 : 0x04;
+ 	envr |= (G.g_cnxsave.cdetn_save) ? 0x00 : 0x08;
++	envr |= (G.g_cnxsave.canim_save) ? 0x00 : 0x10;
+ 	pcurr = save_2(pcurr, envr );
+ 	*pcurr++ = 0x0d;
+ 	*pcurr++ = 0x0a;
+--- orig/DESKBIND.H
++++ dmv/DESKBIND.H
+@@ -190,6 +190,7 @@
+ 	 WORD		g_cdateform;		/* curr. date format	*/
+ 	 WORD		g_detdrives;		/* BALJ - det. drives comp. */
+ 	 WORD		g_probedrives;		/* BALJ - probe drvs. comp. */
++	 WORD		g_anim;			/* DMV - Fenster-Animation */
+ 
+ 	 BYTE		g_1text[256];
+ 	 BYTE		g_2text[256];
+--- orig/DESKDIR.C
++++ dmv/DESKDIR.C
+@@ -371,7 +371,7 @@
+ 	    if (copy)
+ 	    {
+ 	      cont = FALSE;
+-	      inf_sget(G.a_trees[ADCPALER], 3, &ml_fdst[0], sizeof(ml_fdst));
++	      inf_sget(G.a_trees[ADCPALER], CACOPYNA, &ml_fdst[0], sizeof(ml_fdst));
+ 	      unfmt_str(&ml_fdst[0], &ml_fstr[0]);
+ 	      if ( ml_fstr[0] == 0 )
+ 	      {
+@@ -851,7 +851,7 @@
+ 
+ 		      if (more)
+ 		      { 
+-			inf_sget(G.a_trees[ADCPALER], 3, &ml_fdst[0],
++			inf_sget(G.a_trees[ADCPALER], CACOPYNA, &ml_fdst[0],
+ 					sizeof(ml_fdst));
+ 			unfmt_str(&ml_fdst[0], &ml_fstr[0]);
+ 			del_fname(pgldst);
+--- orig/DESKINF.C
++++ dmv/DESKINF.C
+@@ -551,10 +551,19 @@
+ 	tree[SPSE].ob_state &= ~cno;
+ 	tree[SPSE].ob_state |= cyes;
+ 
++	if (G.g_anim) tree[SPANIM].ob_state |=  SELECTED;
++	else         tree[SPANIM].ob_state &= ~SELECTED;
++
+ 	inf_show(tree, 0);
+ 
+ 	if ( inf_what(tree, SPOK, SPCNCL) )
+ 	{
++	  cyes = (tree[SPANIM].ob_state & SELECTED) ? 1 : 0;
++	  if (cyes != G.g_anim)	/* DMV: dem AES mitteilen (GEM.CFG) */
++	  {
++	    G.g_anim = cyes;
++	    prop_put((LPBYTE)"GEM.AES", (LPBYTE)"Animation", (LPBYTE)(cyes ? "1" : "0"), 0);
++	  }
+ 	  G.g_cdelepref = (tree[SPCD    ].ob_state & SELECTED) ? 1 : 0;
+ 	  G.g_ccopypref = (tree[SPCC    ].ob_state & SELECTED) ? 1 : 0;
+ 	  G.g_covwrpref = (tree[SPCO    ].ob_state & SELECTED) ? 1 : 0;
+--- orig/DESKPROT.H
++++ dmv/DESKPROT.H
+@@ -243,7 +243,7 @@
+ VOID win_arrow(WORD wh, WORD arrow_type);
+ VOID win_srtall(VOID);
+ VOID win_bdall(VOID);
+-VOID win_shwall(VOID);
++VOID win_shwall(WORD redraw);
+ WORD win_isel(OBJECT *olist, WORD root, WORD curr);
+ LPBYTE win_iname(WORD curr);
+ VOID win_sname(WNODE *pw);
+--- orig/DESKSUPP.C
++++ dmv/DESKSUPP.C
+@@ -150,7 +150,7 @@
+ 	d.g_x += c.g_x;
+ 	d.g_y += c.g_y;
+ 				
+-	graf_growbox(d.g_x, d.g_y, d.g_w, d.g_h, x, y, w, h);
++	if (G.g_anim) graf_growbox(d.g_x, d.g_y, d.g_w, d.g_h, x, y, w, h);
+ 	
+ 	act_chg(G.g_cwin, G.a_screen, G.g_croot, curr, &c, SELECTED, 
+ 			FALSE, TRUE, TRUE);
+@@ -175,12 +175,12 @@
+ 	if (rc_equal(&curr, &full))
+ 	{
+ 		wind_set(wh, WF_CXYWH, prev.g_x, prev.g_y, prev.g_w, prev.g_h);
+-		graf_shrinkbox(prev.g_x, prev.g_y, prev.g_w, prev.g_h,
++		if (G.g_anim) graf_shrinkbox(prev.g_x, prev.g_y, prev.g_w, prev.g_h,
+ 					   full.g_x, full.g_y, full.g_w, full.g_h);
+ 	}	
+ 	else
+ 	{
+-		graf_growbox(curr.g_x, curr.g_y, curr.g_w, curr.g_h,
++		if (G.g_anim) graf_growbox(curr.g_x, curr.g_y, curr.g_w, curr.g_h,
+ 					 full.g_x, full.g_y, full.g_w, full.g_h);
+ 		wind_set(wh, WF_CXYWH, full.g_x, full.g_y, full.g_w, full.g_h);
+ 		
+--- orig/DESKTOP.C
++++ dmv/DESKTOP.C
+@@ -153,7 +153,7 @@
+ 	desk_wait(TRUE);
+ 	if (sort) win_srtall();
+ 	win_bdall();
+-	win_shwall();
++	win_shwall(TRUE);
+ 	desk_wait(FALSE);
+ }
+ 
+@@ -211,7 +211,10 @@
+ VOID men_list(LPTREE mlist, BYTE *dlist, WORD enable)
+ {
+ 	while (*dlist)
+-	  menu_ienable(mlist, *dlist++, enable);
++	{
++	  menu_ienable(mlist, *dlist, enable);
++	  dlist++;
++	}
+ }
+ 
+ /*
+@@ -295,6 +298,46 @@
+ 
+ } /* men_update */
+ 
++#if !MULTIAPP
++/* DMV: freier Speicher im Kasten "Ueber GEM Desktop" (Objekt 1, frueher
++ * das ungenutzte Speicherfeld der Mehrprogrammfassung). "Frei" ist der
++ * groesste freie DOS-Block, "fuer Programme" der groesste zusammen-
++ * haengende Bereich aus freien Bloecken und Bloecken des Desktops - das
++ * bekommt ein Programm, das vom Desktop aus gestartet wird. */
++MLOCAL BYTE	mem_str[44];
++
++MLOCAL VOID mem_info(LPTREE tree)
++{
++	union REGS	r;
++	UWORD		psp, seg, groesse, wem, lauf, best;
++	LPBYTE		mcb;
++
++	r.h.ah = 0x62;
++	intdos(&r, &r);
++	psp = r.x.bx;
++	seg = psp - 1;				/* ab dem eigenen Block */
++	lauf = best = 0;
++	for (;;)
++	{
++	  mcb = (LPBYTE)MK_FP(seg, 0);
++	  wem = *(UWORD FAR *)(mcb + 1);
++	  groesse = *(UWORD FAR *)(mcb + 3);
++	  if (wem == 0 || wem == psp)
++	    lauf = lauf ? lauf + groesse + 1 : groesse;
++	  else
++	    lauf = 0;
++	  if (lauf > best)
++	    best = lauf;
++	  if (mcb[0] != 'M')
++	    break;
++	  seg += groesse + 1;
++	}
++	merge_str(mem_str, "Frei: %L KB, f\201r Programme: %L KB",
++		  dos_avail() >> 10, ((LONG)best) >> 6);
++	tree[1].ob_spec = ADDR(&mem_str[0]);
++}
++#endif
++
+ WORD do_deskmenu(WORD item)
+ {
+ 	WORD		done, touchob;
+@@ -306,6 +349,9 @@
+ 	{
+ 	  case ABOUITEM:
+ 		tree = G.a_trees[ADDINFO];
++#if !MULTIAPP
++		mem_info(tree);
++#endif
+ 						/* draw the form	*/
+ 		show_hide(FMD_START, tree);
+ 		while( !done )
+@@ -580,7 +626,7 @@
+ 		 	// DESKTOP v2.x desk_all(FALSE);
+ 		 	desk_wait(TRUE);
+ 			win_bdall();
+-		 	win_shwall();
++		 	win_shwall(TRUE);
+ 		 	desk_wait(FALSE);
+ 		}
+ 		break;
+@@ -1062,6 +1108,7 @@
+ 	/* Copied these from BALJ's Desktop */
+ 	G.g_cnxsave.cdetd_save = G.g_detdrives;
+ 	G.g_cnxsave.cdetn_save = G.g_probedrives;
++	G.g_cnxsave.canim_save = G.g_anim;
+ 
+ /* DESKTOP v1.2 version of this function doesn't assume 2 fixed windows */
+ 	for (iwsave=0, iwin = 0; iwin < NUM_WNODES; iwin++)
+@@ -1175,6 +1222,7 @@
+ 	G.g_cmclkpref = menu_click(G.g_cmclkpref, TRUE);
+ 	G.g_detdrives = G.g_cnxsave.cdetd_save;
+ 	G.g_probedrives = G.g_cnxsave.cdetn_save;
++	G.g_anim = G.g_cnxsave.canim_save;
+ 
+ /* DESKTOP v1.2: Remove 2-window limit; and cnx_open() inlined.
+ 	cnx_open(gl_open1st);
+@@ -1400,6 +1448,7 @@
+ 	G.g_ctimeform = TRUE;
+ 	G.g_cdateform = TRUE;
+ 	G.g_cdclkpref = 3;
++	G.g_anim = TRUE;
+ 						/* initialize desktop	*/
+ 						/*   and its objects	*/
+ 	gl_defdrv = app_blddesk();
+@@ -1446,7 +1495,12 @@
+ 	G.g_wlastsel = 0;
+ 	// not done in DESKTOP v1.2 wind_update(BEG_UPDATE);
+ 	cnx_get();
+-	win_shwall();				/* [JCE 18-Aug-2005] */
++	{	/* DMV: Animation wie im AES (GEM.CFG hat Vorrang vor DESKTOP.INF) */
++		BYTE pb[4];
++		if (!prop_get((LPBYTE)"GEM.AES", (LPBYTE)"Animation", (LPBYTE)pb, 4, 0))
++			G.g_anim = (pb[0] != '0');
++	}
++	win_shwall(FALSE);			/* [JCE 18-Aug-2005], DMV: ohne Neuzeichnen */
+ 	// not done in DESKTOP v1.2 wind_update(END_UPDATE);
+ 	men_update(G.a_trees[ADMENU]); 
+ 						/* get ready for main	*/
+--- orig/DESKTOP.H
++++ dmv/DESKTOP.H
+@@ -199,5 +199,6 @@
+ #define DRVCLINE 28		/* FREE STRING */
+ #define SPNOSCAN 36  	/* OBJECT in TREE #13 */
+ #define SPNONET 38  	/* OBJECT in TREE #13 */
++#define SPANIM 41  	/* OBJECT in TREE #13 - DMV */
+ #define STDEEPPA 47  	/* STRING */
+ 
+\ No newline at end of file
+--- orig/DESKTYPE.C
++++ dmv/DESKTYPE.C
+@@ -1195,7 +1195,7 @@
+ 	    get_xywh(G.g_screen, G.g_croot, &c.g_x, &c.g_y, &c.g_w, &c.g_h);
+ 	    d.g_x += c.g_x;
+ 	    d.g_y += c.g_y;
+-	    graf_growbox(d.g_x, d.g_y, d.g_w, d.g_h, G.g_xdesk, 
++	    if (G.g_anim) graf_growbox(d.g_x, d.g_y, d.g_w, d.g_h, G.g_xdesk, 
+ 			    G.g_ydesk, G.g_wdesk, G.g_hdesk);
+ 
+ 	    wh = create_window( WKIND_SHOW, title, info_line, &work_area ) ;
+@@ -1281,7 +1281,7 @@
+ 		wind_get(wh, WF_WXYWH, &c.g_x, &c.g_y, &c.g_w, &c.g_h);
+ 		wind_close( wh );
+ 		wind_delete( wh );
+-	        graf_shrinkbox(d.g_x, d.g_y, d.g_w, d.g_h, c.g_x,
++	        if (G.g_anim) graf_shrinkbox(d.g_x, d.g_y, d.g_w, d.g_h, c.g_x,
+ 			    c.g_y, c.g_w, c.g_h);
+             } /* endif wind_create */
+             graf_mouse(ARROW, 0L);
+--- orig/DESKWIN.C
++++ dmv/DESKWIN.C
+@@ -698,7 +698,7 @@
+ *	Routine to draw all existing windows.
+ */
+ 	VOID
+-win_shwall()
++win_shwall(WORD redraw)
+ {
+ 	WORD		ii;
+ 	WORD		xc, yc, wc, hc;
+@@ -719,7 +719,9 @@
+ 	    }
+ 	    wind_get(wh, WF_WXYWH, &xc, &yc, &wc, &hc);
+ 	    fun_msg(WM_TOPPED, wh, xc, yc, wc, hc);
+-	    fun_msg(WM_REDRAW, wh, xc, yc, wc, hc);
++	    /* DMV: beim Start zeichnet das AES nach wind_open ohnehin -
++	       sonst stuende jede Dateiliste zweimal auf dem Schirm */
++	    if (redraw) fun_msg(WM_REDRAW, wh, xc, yc, wc, hc);
+ 	    if (justtop)
+ 	      return;
+ 	  } /* if */
+--- orig/OPTIMIZE.C
++++ dmv/OPTIMIZE.C
+@@ -289,7 +289,8 @@
+ 		}
+ 	    ptmp++;
+ 	    do_value = FALSE;
+-	    switch(*ptmp++)
++	    ptmp++;
++	    switch(ptmp[-1])
+ 	    {
+ 	      case '%':
+ 			*pdst++ = '%'; break;
