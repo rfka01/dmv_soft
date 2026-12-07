@@ -22,7 +22,7 @@ eject
 ; k806_abfrage) und auf der K235 zusaetzlich im Zeittakt (INT 08h).
 ; IRQ2 wird nicht benutzt (Interruptflut bei schneller Bewegung).
 ;
-VERSION		EQU	23
+VERSION		EQU	24
 
 	cseg
 
@@ -248,6 +248,13 @@ K_OBF		equ	01h
 K_IBF		equ	02h
 K_INT		equ	40h
 ;
+; Wartezeit auf IBF/OBF: 65536 Durchlaeufe (CX = 0). Frueher 4000 - auf
+; der V20 der K235 rund 20 ms, auf dem 386 der K386 mit 25 MHz nur noch
+; etwa 5 ms, und dort fand der Treiber die K806 nicht mehr (in MAME mit
+; der K386 auf 20 % Takt wieder gefunden). Laenger wird es nur, wenn das
+; Modul gar nicht antwortet.
+K_WAIT		equ	0
+;
 ; k806_suchen: Modul auf 2A? Erst die Erkennung des DOS fragen
 ; (IOCTL 440Ch/6Fh auf PRN, DMV-Schnittstellen Abschnitt 2): steht dort
 ; ein 2651/2661, ist es keine Maus. Dann das Protokoll: Interrupts aus,
@@ -438,7 +445,7 @@ k806_kmd:
 		mov	dx, k806_port
 		inc	dx
 		mov	ah, al
-		mov	cx, 4000
+		mov	cx, K_WAIT
 kk_w:		in	al, dx
 		test	al, K_IBF
 		jz	kk_ok
@@ -460,7 +467,7 @@ k806_dat:	;AL = Parameter
 		mov	dx, k806_port
 		inc	dx
 		mov	ah, al
-		mov	cx, 4000
+		mov	cx, K_WAIT
 kd_w:		in	al, dx
 		test	al, K_IBF
 		jz	kd_ok
@@ -493,7 +500,7 @@ k806_fuenf:
 		mov	si, offset k806_puf
 		mov	dx, k806_port
 		inc	dx
-kfu_byte:	mov	cx, 4000
+kfu_byte:	mov	cx, K_WAIT
 kfu_w:		in	al, dx
 		test	al, K_OBF
 		jnz	kfu_da
